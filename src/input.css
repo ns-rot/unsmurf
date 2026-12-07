@@ -17,6 +17,26 @@
     top: calc(var(--visual-viewport-offset-top, 0px) + var(--visual-viewport-height, 100dvh) - 4rem);
     bottom: auto;
   }
+
+  @media (min-width: 640px) {
+    .nation-preview-shell {
+      background: transparent !important;
+      border: 0 !important;
+      border-bottom: 1px solid rgb(229 231 235) !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      margin-top: 1rem !important;
+      margin-bottom: 1.5rem !important;
+    }
+
+    .dark .nation-preview-shell {
+      border-bottom-color: rgb(55 65 81) !important;
+    }
+
+    .midnight .nation-preview-shell {
+      border-bottom-color: rgb(31 41 55) !important;
+    }
+  }
 }
 
 @layer base {

@@ -24,6 +24,13 @@
   export let allTimeCount = null;
   export let showAllTimeTotal = false;
   export let onShowAll = null;
+  export let globalSearch = "";
+
+  let searchQuery = "";
+  let showTableSearch = false;
+  let filteredRows = rows;
+  let searchDocuments = [];
+  let previousGlobalSearch = "";
 
   const OVERSCAN = 6;
   const HEADER_GAP = 8;
@@ -52,11 +59,29 @@
     relativeDates = lastDefaultDateFormat === "relative";
   }
   $: isFiltered = Boolean(filterLabel);
-  $: isEmptyWithHistory = isFiltered && rows.length === 0 && allTimeCount != null && allTimeCount > 0;
+  $: isEmptyWithHistory = !searchQuery.trim() && isFiltered && rows.length === 0 && allTimeCount != null && allTimeCount > 0;
   $: emptyScope = filterLabel === "Custom" ? "range" : filterLabel;
   $: showAllTimeInFooter = isFiltered && showAllTimeTotal && rows.length > 0 && allTimeCount != null && allTimeCount > rows.length;
+  $: searchDocuments = rows.map((row) => normalizeSearchText(row.map((cell) => {
+    const value = typeof cell === "object" && cell !== null ? cell.value : cell;
+    const copy = typeof cell === "object" && cell !== null ? cell.copy : "";
+    return `${extractText(value)} ${copy ?? ""}`;
+  }).join(" ")));
+  $: localSearchTerm = normalizeSearchText(searchQuery);
+  $: globalSearchTerm = normalizeSearchText(globalSearch);
+  $: if (globalSearchTerm !== previousGlobalSearch) {
+    previousGlobalSearch = globalSearchTerm;
+    visibleCount = defaultRows;
+  }
+  $: filteredRows = localSearchTerm || globalSearchTerm
+    ? rows.filter((row, index) => {
+        const document = searchDocuments[index] ?? "";
+        return (!localSearchTerm || document.includes(localSearchTerm)) &&
+          (!globalSearchTerm || document.includes(globalSearchTerm));
+      })
+    : rows;
   $: if (containerWidth > 0 && fontsLoaded) {
-    rebuild(containerWidth, rows, columns, visibleCount);
+    rebuild(containerWidth, filteredRows, columns, visibleCount);
   }
 
   // Metrics live outside Svelte's reactive graph. Pretext handles are opaque
@@ -117,6 +142,15 @@
     // Browsers collapse ASCII whitespace in normal white-space mode; keep
     // non-ASCII spaces such as the icon font's thin space.
     return html.replace(/[ \t\r\n]+/g, " ").trim();
+  }
+
+  function normalizeSearchText(value) {
+    return String(value ?? "")
+      .normalize("NFKC")
+      .replace(/[\u00ad\u200b]/g, "")
+      .replace(/[_\s]+/g, " ")
+      .trim()
+      .toLocaleLowerCase();
   }
 
   function buildCell(cell, column) {
@@ -350,7 +384,7 @@
     visibleEnd = end;
     topSpacer = m.offsets[start];
     bottomSpacer = m.offsets[count] - m.offsets[end];
-    visibleRows = rows.slice(start, end).map((row, i) => ({
+    visibleRows = filteredRows.slice(start, end).map((row, i) => ({
       row,
       index: start + i,
       height: m.heights[start + i],
@@ -366,11 +400,11 @@
   }
 
   function showMore() {
-    visibleCount = Math.min(visibleCount + increment, rows.length);
+    visibleCount = Math.min(visibleCount + increment, filteredRows.length);
   }
 
   function showAll() {
-    visibleCount = rows.length;
+    visibleCount = filteredRows.length;
   }
 
   function collapse() {
@@ -496,13 +530,49 @@
 </script>
 
 <div class="w-full overflow-hidden" bind:this={rootEl} on:copy={handleCopy}>
-  <!-- Optional Title -->
-  {#if title}
-    <h2
-      class="text-xl font-semibold font-sans mt-2 mb-2 text-gray-800 dark:text-gray-200"
-    >
-      {title}
-    </h2>
+  <div class="mt-2 mb-2 flex min-h-7 items-center justify-between gap-2">
+    {#if title}
+      <h2 class="text-xl font-semibold font-sans text-gray-800 dark:text-gray-200">{title}</h2>
+    {:else}
+      <span></span>
+    {/if}
+    <div class="flex shrink-0 items-center gap-1.5">
+      {#if searchQuery.trim() || globalSearch.trim()}
+        <span class="text-xs text-gray-500 dark:text-gray-400">{filteredRows.length} matches</span>
+      {/if}
+      <button
+        type="button"
+        on:click={() => { showTableSearch = !showTableSearch; }}
+        aria-label={`${showTableSearch ? "Hide" : "Show"} search for ${title || "this table"}`}
+        aria-expanded={showTableSearch}
+        title={showTableSearch ? "Hide table search" : "Search this table"}
+        class="inline-flex size-7 items-center justify-center rounded-full border border-gray-300 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-200 hover:text-gray-800 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-100 {searchQuery.trim() ? 'text-blue-600 dark:text-blue-400' : ''}"
+      >
+        {#if showTableSearch}
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4" aria-hidden="true">
+            <path d="m5 5 10 10M15 5 5 15" stroke-linecap="round" />
+          </svg>
+        {:else}
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4" aria-hidden="true">
+            <circle cx="8.5" cy="8.5" r="5.5" />
+            <path d="m12.5 12.5 4 4" stroke-linecap="round" />
+          </svg>
+        {/if}
+      </button>
+    </div>
+  </div>
+
+  {#if showTableSearch}
+    <div class="mb-2 flex items-center gap-2">
+      <input
+        type="search"
+        bind:value={searchQuery}
+        on:input={() => { visibleCount = defaultRows; }}
+        placeholder="Filter this table"
+        aria-label={`Filter ${title || "results"}`}
+        class="min-w-0 flex-1 h-9 rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-1.5 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500"
+      />
+    </div>
   {/if}
 
   <!-- Table / horizontal scroll for very narrow containers -->
@@ -627,14 +697,14 @@
       </span>
     {:else}
       <span class="text-sm text-gray-600 dark:text-gray-400">
-        showing {Math.min(visibleCount, rows.length)}/{rows.length} rows{#if showAllTimeInFooter}<span class="text-gray-400 dark:text-gray-500 tabular-nums"> (of {formatLargeNumber(allTimeCount)})</span>{/if}{#if isFiltered}<span class="text-gray-400 dark:text-gray-500" title={filterTitle || undefined}> · {filterLabel}</span>{/if}
+        showing {Math.min(visibleCount, filteredRows.length)}/{filteredRows.length} rows{#if showAllTimeInFooter}<span class="text-gray-400 dark:text-gray-500 tabular-nums"> (of {formatLargeNumber(allTimeCount)})</span>{/if}{#if isFiltered}<span class="text-gray-400 dark:text-gray-500" title={filterTitle || undefined}> · {filterLabel}</span>{/if}
       </span>
     {/if}
 
     <!-- Conditionally show More/Collapse -->
-    {#if rows.length > defaultRows}
+    {#if filteredRows.length > defaultRows}
       <!-- Show More Button -->
-      {#if visibleCount < rows.length}
+      {#if visibleCount < filteredRows.length}
         <button
           on:click={showMore}
           aria-label="Show More"
@@ -646,7 +716,7 @@
         </button>
       {/if}
       <!-- Show All Button -->
-      {#if visibleCount + defaultRows < rows.length}
+      {#if visibleCount + defaultRows < filteredRows.length}
         <button
           on:click={showAll}
           aria-label="Show All"

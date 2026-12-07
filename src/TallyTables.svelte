@@ -13,6 +13,7 @@
   export let filterTitle = "";
   export let allTimeCounts = null;
   export let onShowAll = null;
+  export let globalSearch = "";
 
   function copyToClipboard(data) {
     if (!data || data.length === 0) return;
@@ -42,6 +43,7 @@
         {filterLabel}
         {filterTitle}
         {allTimeCount}
+        {globalSearch}
         {onShowAll}
       />
     {/if}

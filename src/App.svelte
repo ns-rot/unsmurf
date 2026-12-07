@@ -58,7 +58,10 @@ import {
 
   let nationId = "";
   let loading = false;
+  let loadingNationId = "";
+  let tradeLoadRequest = 0;
   let randomLoading = false;
+  let resultsSearchQuery = "";
   let buys = [];
   let sells = [];
   let rangePreset = "all";
@@ -90,6 +93,7 @@ import {
   let longPressTimer = null;
   let longPressTarget = null;
   let popupCloseHandler = null;
+  let auxDataReadyHandler = null;
 
   $: canonicalizedName = canonicalizeName(nationId);
   $: canonicalizedMasterName =
@@ -102,6 +106,7 @@ import {
   $: defaultSearchView = currentView === 'trades' && !hasSearched;
   $: centerContent = defaultSearchView && !keyboardOpen;
   $: compactSearchContent = defaultSearchView && keyboardOpen;
+  $: loadingResults = loading && (!lastCacheTime || loadingNationId !== loadedNationId);
 
   function countByKind(records) {
     let gifts = 0;
@@ -212,29 +217,39 @@ import {
     }
 
     hasSearched = true;
+    const requestId = ++tradeLoadRequest;
     loading = true;
     const safeNation = nationId.trim();
+    const requestedNationId = canonicalizeName(safeNation);
+    loadingNationId = requestedNationId;
     setQueryParam("q", safeNation);
     document.title = `Unsmurf | ${uncanonicalizeName(safeNation)}`;
 
-    // Fetch Data
-    const [fetchedBuys, fetchedSells] = await Promise.all([
-      fetchData("buyer", safeNation, forceRefresh),
-      fetchData("seller", safeNation, forceRefresh),
-      fetchSheets(forceRefresh)
-    ]);
+    try {
+      const fetches = [
+        fetchData("buyer", safeNation, forceRefresh),
+        fetchData("seller", safeNation, forceRefresh),
+      ];
+      if (forceRefresh) fetches.push(fetchSheets(true));
+      const [fetchedBuys, fetchedSells] = await Promise.all(fetches);
 
-    // Assign fetched values
-    buys = fetchedBuys.trades;
-    sells = fetchedSells.trades;
-    const nextExtent = getTradesTimestampExtent(buys, sells);
-    rangePreset = getDefaultRangePreset(nextExtent.minTs, nextExtent.maxTs);
-    customZoom = null;
-    presetAnchorEnd = null;
-    lastCacheTime = fetchedBuys.cacheTime || fetchedSells.cacheTime || Date.now();
-    loadedNationId = canonicalizeName(safeNation);
+      // A later lookup owns the view if requests complete out of order.
+      if (requestId !== tradeLoadRequest) return;
 
-    loading = false;
+      buys = fetchedBuys.trades;
+      sells = fetchedSells.trades;
+      const nextExtent = getTradesTimestampExtent(buys, sells);
+      rangePreset = getDefaultRangePreset(nextExtent.minTs, nextExtent.maxTs);
+      customZoom = null;
+      presetAnchorEnd = null;
+      lastCacheTime = fetchedBuys.cacheTime || fetchedSells.cacheTime || Date.now();
+      loadedNationId = requestedNationId;
+    } finally {
+      if (requestId === tradeLoadRequest) {
+        loading = false;
+        loadingNationId = "";
+      }
+    }
   }
 
   async function handleRandom() {
@@ -355,6 +370,10 @@ import {
     }
   }
 
+  async function handleAuxDataReady() {
+    await fetchSheets();
+  }
+
   onMount(async () => {
     document.addEventListener("contextmenu", handleContextMenu);
     document.addEventListener("touchstart", handleTouchStart, { passive: true });
@@ -401,10 +420,8 @@ import {
       selectedMaster = masterFromURL;
     }
 
-    window.addEventListener('UNSMURF_AUX_DATA_READY', async () => {
-      await fetchSheets();
-      if (nationId) await loadTradeData();
-    });
+    auxDataReadyHandler = handleAuxDataReady;
+    window.addEventListener('UNSMURF_AUX_DATA_READY', auxDataReadyHandler);
     
     await fetchSheets();
 
@@ -486,6 +503,9 @@ import {
   }
 
   onDestroy(() => {
+    if (auxDataReadyHandler) {
+      window.removeEventListener('UNSMURF_AUX_DATA_READY', auxDataReadyHandler);
+    }
     document.removeEventListener("contextmenu", handleContextMenu);
     document.removeEventListener("touchstart", handleTouchStart);
     document.removeEventListener("touchmove", handleTouchMove);
@@ -513,13 +533,13 @@ import {
   {#if currentView === 'trades'}
     <div class="w-full max-w-xl">
       <UnsmurfTrades bind:nationId {loadTradeData} {loading} randomLoading={randomLoading} onRandom={handleRandom} />
-
-      {#if nationId.trim().length > 2 && canonicalizedName !== loadedNationId}
-        <div class="nation-mobile-card bg-white dark:bg-gray-800 border border-gray-200/80 dark:border-gray-700/70 rounded-xl shadow-lg mt-2">
-          <NationAlert {nationId} preview onSelect={(name) => { nationId = uncanonicalizeName(name); loadTradeData(); }} />
-        </div>
-      {/if}
     </div>
+
+    {#if nationId.trim().length > 2 && canonicalizedName !== loadedNationId}
+      <div class="nation-preview-shell bg-white dark:bg-gray-800 border border-gray-200/80 dark:border-gray-700/70 rounded-xl shadow-lg mt-2 midnight:!bg-black midnight:!border-gray-700">
+        <NationAlert {nationId} preview {loading} onSelect={(name) => { nationId = uncanonicalizeName(name); loadTradeData(); }} />
+      </div>
+    {/if}
 
     <!-- Results header (CSS-collapsed during loading so the preview is alone) -->
     {#if !lastCacheTime}
@@ -531,7 +551,7 @@ import {
     {#if lastCacheTime && loadedNationId}
       <div
         class="transition-all duration-300 ease-out overflow-hidden"
-        style="max-height: {loading ? '0' : '500'}px; opacity: {loading ? '0' : '1'}; margin-top: {loading ? '0' : '1.5rem'}; margin-bottom: {loading ? '0' : '1.5rem'};"
+        style="max-height: {loadingResults ? '0' : '500'}px; opacity: {loadingResults ? '0' : '1'}; margin-top: {loadingResults ? '0' : '1.5rem'}; margin-bottom: {loadingResults ? '0' : '1.5rem'};"
       >
         <NationAlert
           nationId={loadedNationId}
@@ -559,7 +579,7 @@ import {
     {#if lastCacheTime}
       {#if buys.length > 0 || sells.length > 0}
         <TradeActivityPlot
-          {loading}
+          loading={loadingResults}
           {buys}
           {sells}
           timeWindow={activeTimeWindow}
@@ -568,8 +588,18 @@ import {
           onShowAll={handleShowAll}
         />
 
+        <div class="mt-4 mb-3 flex flex-col gap-1.5 sm:flex-row sm:items-center">
+          <input
+            type="search"
+            bind:value={resultsSearchQuery}
+            placeholder="Filter all results: nations, masters, cards"
+            aria-label="Filter all results"
+            class="w-full sm:max-w-md h-[42px] rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500"
+          />
+        </div>
+
         <TallyTables
-          {loading}
+          loading={loadingResults}
           {sellTallyGifts}
           {buyTallyGifts}
           {sellTallyTrades}
@@ -580,10 +610,11 @@ import {
           {filterTitle}
           {allTimeCounts}
           onShowAll={handleShowAll}
+          globalSearch={resultsSearchQuery}
         />
 
         <DetailedTables
-          {loading}
+          loading={loadingResults}
           buys={visibleBuys}
           sells={visibleSells}
           {makeTradeColumns}
@@ -594,8 +625,9 @@ import {
           {filterTitle}
           {allTimeCounts}
           onShowAll={handleShowAll}
+          globalSearch={resultsSearchQuery}
         />
-      {:else if !loading}
+      {:else if !loadingResults}
         <p class="text-gray-500 dark:text-gray-400 mt-6 text-sm">
           No trades found for {uncanonicalizeName(canonicalizedName)}.
         </p>

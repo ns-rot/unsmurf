@@ -15,6 +15,8 @@
   export let allTimeCounts = null;
   export let onShowAll = null;
 
+  export let globalSearch = "";
+
   $: tableSettingsKey = [
     $settingsStore.dataFetched,
     $settingsStore.showCTE,
@@ -52,6 +54,7 @@
           {filterLabel}
           {filterTitle}
           {allTimeCount}
+          {globalSearch}
           showAllTimeTotal={true}
           {onShowAll}
         />

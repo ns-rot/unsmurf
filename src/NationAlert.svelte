@@ -19,6 +19,7 @@
   export let cacheTime = null;
   export let onRefresh = null;
   export let preview = false;
+  export let loading = false;
   export let onSelect = null;
   export let onReport = null;
   export let hasRecords = true;
@@ -131,16 +132,17 @@
 </script>
 
 {#if preview}
-  <div class="px-3.5 py-3 transition-all duration-300 ease-out">
-    <div class="flex items-start justify-between gap-3">
+  <div class="transition-all duration-300 ease-out">
+    <div class="px-3.5 py-3 sm:hidden">
+    <div class="flex items-start justify-between gap-3 sm:items-center sm:gap-6">
       <div class="min-w-0">
-        <div class="text-xl font-bold leading-snug break-words">
+        <div class="text-xl sm:text-2xl font-bold leading-snug sm:leading-tight break-words">
           {#if isCTE}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
           {uncanonicalizeName(canonicalizedName)}
         </div>
 
         {#if isPuppet}
-          <div class="text-sm text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">
+          <div class="text-sm sm:text-base text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">
             Puppet of
             {#if isMasterCte}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
             <strong class="text-gray-900 dark:text-gray-100">{uncanonicalizeName(canonicalizedMasterName)}</strong>
@@ -158,7 +160,7 @@
     </div>
 
     {#if puppetTally > 0}
-      <div class="mt-2.5 pt-2.5 border-t border-gray-100 dark:border-gray-700/80 midnight:!border-gray-800 flex items-center justify-between gap-3">
+      <div class="mt-2.5 sm:mt-3 flex items-center justify-between gap-3">
         <span class="text-sm text-gray-600 dark:text-gray-400 tabular-nums min-w-0">
           {puppetTally !== activePuppetTally
             ? `${activePuppetTally} active · ${puppetTally} puppets`
@@ -175,7 +177,7 @@
     {/if}
 
     {#if matchingNations.length > 0}
-      <div class="mt-2.5 pt-2.5 border-t border-gray-100 dark:border-gray-700/80 midnight:!border-gray-800">
+      <div class="mt-2.5">
         <div class="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">Matching:</div>
         <div class="flex flex-wrap gap-1.5">
           {#each matchingNations as name}
@@ -189,6 +191,101 @@
         </div>
       </div>
     {/if}
+    </div>
+
+    <!-- Desktop preview follows the loaded NationAlert header structure. -->
+    <div class="hidden sm:flex sm:justify-between gap-4 px-0 py-2">
+      <div class="min-w-0 flex flex-col">
+        <div class="min-w-0 font-bold text-2xl leading-tight break-words">
+          {#if isCTE}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
+          <a href="https://www.nationstates.net/nation={canonicalizedName}" target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name={uncanonicalizeName(canonicalizedName)} class="no-underline hover:underline text-inherit">
+            {uncanonicalizeName(canonicalizedName)}
+          </a>
+          {#if !isPuppet}
+            <button
+              on:click={openLinksPopup}
+              aria-label="Nation links"
+              class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider ml-2 align-middle"
+            >
+              ...
+            </button>
+          {/if}
+        </div>
+
+        {#if isPuppet || puppetTally > 0}
+          <div class="flex flex-col gap-1.5 mt-1.5">
+            {#if isPuppet}
+              <div class="text-base text-gray-500 dark:text-gray-400">
+                Puppet of
+                <a href="https://www.nationstates.net/nation={canonicalizedMasterName}" target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name={uncanonicalizeName(canonicalizedMasterName)} class="text-gray-900 dark:text-gray-100 font-bold no-underline hover:underline">
+                  {#if isMasterCte}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
+                  {uncanonicalizeName(canonicalizedMasterName)}
+                </a>
+                <button
+                  on:click={openLinksPopup}
+                  aria-label="Nation links"
+                  class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider ml-2 align-middle"
+                >
+                  ...
+                </button>
+              </div>
+            {/if}
+
+            {#if puppetTally > 0}
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <span class="text-base text-gray-500 dark:text-gray-400">
+                  {puppetTally !== activePuppetTally
+                    ? `${activePuppetTally} active, ${puppetTally} known puppets`
+                    : `${puppetTally} known puppets`}
+                </span>
+                <button
+                  on:click={togglePopup}
+                  aria-label="View puppets"
+                  class="text-sm font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
+                >
+                  View All
+                </button>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        {#if matchingNations.length > 0}
+          <div class="mt-2.5">
+            <div class="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">Matching:</div>
+            <div class="flex flex-wrap gap-1.5">
+              {#each matchingNations as name}
+                <button
+                  type="button"
+                  on:click={() => onSelect?.(name)}
+                  class="text-xs px-2.5 py-1 rounded-full bg-gray-100 dark:bg-gray-700 midnight:!bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 midnight:hover:!bg-gray-800 transition focus:outline-none focus:ring-2 focus:ring-gray-400 dark:focus:ring-gray-500"
+                >
+                  {uncanonicalizeName(name)}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+
+      <div class="flex flex-col items-end justify-between gap-2 min-w-0 max-w-full">
+        {#if loading}
+          <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full opacity-60" aria-hidden="true">
+            {#each RANGE_STEPS as step}
+              <span class="px-3 py-1 rounded-full text-[11px] font-bold uppercase text-gray-500 dark:text-gray-400">{step.label}</span>
+            {/each}
+          </div>
+          <div class="text-sm text-gray-500 dark:text-gray-400 mt-auto inline-flex items-center gap-2">
+            <span class="size-3.5 rounded-full border-2 border-gray-300 dark:border-gray-600 border-t-gray-700 dark:border-t-gray-200 animate-spin" aria-hidden="true"></span>
+            Loading trade data…
+          </div>
+        {:else}
+          <div class="text-sm text-gray-500 dark:text-gray-400 mt-auto text-right">
+            Run lookup to load trade activity.
+          </div>
+        {/if}
+      </div>
+    </div>
   </div>
 {:else}
   <div
