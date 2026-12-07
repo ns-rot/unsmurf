@@ -14,9 +14,7 @@
     "deploy:beta": "npm run build && gh-pages -d public --dest beta --add",
     "aggregate": "go run ./cmd/unsmurf all",
     "aggregate:nations": "go run ./cmd/unsmurf nations",
-    "aggregate:sheets": "go run ./cmd/unsmurf sheets",
-    "aggregate:js:nations": "node fetchNationStates.js",
-    "aggregate:js:sheets": "node fetchGoogleSheets.js"
+    "aggregate:sheets": "go run ./cmd/unsmurf sheets"
   },
   "devDependencies": {
     "@rollup/plugin-commonjs": "^24.0.0",

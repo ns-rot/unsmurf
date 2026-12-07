@@ -9,8 +9,7 @@
 - `currentWANations.txt` / `.json`
 - `allNations.txt.br`
 
-The GitHub Action currently runs the existing JavaScript scripts as the
-authoritative source alongside `cmd/unsmurf` to verify output parity.
+The GitHub Action runs `cmd/unsmurf`.
 
 ## CLI
 
