@@ -1,6 +1,7 @@
 <script>
   import { onMount } from "svelte";
   import { settingsStore } from "./settingsStore";
+  import { formatLargeNumber } from "./settingsUtils.js";
   import {
     TABLE_FONT,
     TABLE_FONT_SMALL,
@@ -18,6 +19,11 @@
   export let defaultRows = 25;
   export let increment = 25;
   export let onCopy = null;
+  export let filterLabel = "";
+  export let filterTitle = "";
+  export let allTimeCount = null;
+  export let showAllTimeTotal = false;
+  export let onShowAll = null;
 
   const OVERSCAN = 6;
   const HEADER_GAP = 8;
@@ -45,6 +51,10 @@
     lastDefaultDateFormat = $settingsStore?.dateFormat;
     relativeDates = lastDefaultDateFormat === "relative";
   }
+  $: isFiltered = Boolean(filterLabel);
+  $: isEmptyWithHistory = isFiltered && rows.length === 0 && allTimeCount != null && allTimeCount > 0;
+  $: emptyScope = filterLabel === "Custom" ? "range" : filterLabel;
+  $: showAllTimeInFooter = isFiltered && showAllTimeTotal && rows.length > 0 && allTimeCount != null && allTimeCount > rows.length;
   $: if (containerWidth > 0 && fontsLoaded) {
     rebuild(containerWidth, rows, columns, visibleCount);
   }
@@ -604,11 +614,22 @@
   </div>
 
   <!-- Toggle Buttons -->
-  <div class="flex justify-end items-center gap-1">
+  <div class="flex flex-wrap justify-end items-center gap-1">
     <!-- Always show the row count -->
-    <span class="text-sm text-gray-600 dark:text-gray-400">
-      showing {Math.min(visibleCount, rows.length)}/{rows.length} rows
-    </span>
+    {#if isEmptyWithHistory}
+      <span class="text-sm text-gray-500 dark:text-gray-400 tabular-nums" title={filterTitle || undefined}>
+        0 in {emptyScope} ({#if onShowAll}<button
+          type="button"
+          on:click={onShowAll}
+          class="underline decoration-dotted underline-offset-2 text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition focus:outline-none"
+          title="Switch range to All"
+        >{formatLargeNumber(allTimeCount)} all-time</button>{:else}{formatLargeNumber(allTimeCount)} all-time{/if})
+      </span>
+    {:else}
+      <span class="text-sm text-gray-600 dark:text-gray-400">
+        showing {Math.min(visibleCount, rows.length)}/{rows.length} rows{#if showAllTimeInFooter}<span class="text-gray-400 dark:text-gray-500 tabular-nums"> (of {formatLargeNumber(allTimeCount)})</span>{/if}{#if isFiltered}<span class="text-gray-400 dark:text-gray-500" title={filterTitle || undefined}> · {filterLabel}</span>{/if}
+      </span>
+    {/if}
 
     <!-- Conditionally show More/Collapse -->
     {#if rows.length > defaultRows}

@@ -7,8 +7,18 @@
   import { fetchSheets } from "./sheetFetch";
   import { getQueryParam, setQueryParam, getAllNationLinks } from "./dataUtils";
 
+  import TradeActivityPlot from "./TradeActivityPlot.svelte";
   import TallyTables from "./TallyTables.svelte";
   import DetailedTables from "./DetailedTables.svelte";
+  import {
+    RANGE_STEPS,
+    getTradesTimestampExtent,
+    getDefaultRangePreset,
+    isRangePresetEnabled,
+    getRangeWindow,
+    stepTimeWindow,
+    formatTimeRange,
+  } from "./tradePlotUtils.js";
 
   import { canonicalizeName, uncanonicalizeName } from "./settingsUtils.js";
   import {
@@ -51,6 +61,9 @@ import {
   let randomLoading = false;
   let buys = [];
   let sells = [];
+  let rangePreset = "all";
+  let customZoom = null;
+  let presetAnchorEnd = null;
   let buyTallyTrades = [];
   let buyTallyGifts = [];
   let sellTallyTrades = [];
@@ -90,15 +103,107 @@ import {
   $: centerContent = defaultSearchView && !keyboardOpen;
   $: compactSearchContent = defaultSearchView && keyboardOpen;
 
-  // Reactive tallies that update when buys/sells change OR when settings change
+  function countByKind(records) {
+    let gifts = 0;
+    let trades = 0;
+    if (Array.isArray(records)) {
+      for (let i = 0; i < records.length; i++) {
+        if (records[i].price === 0) gifts++;
+        else trades++;
+      }
+    }
+    return { gifts, trades };
+  }
+
+  $: tsExtent = getTradesTimestampExtent(buys, sells);
+  $: activeTimeWindow = customZoom || getRangeWindow(rangePreset, tsExtent.minTs, tsExtent.maxTs, presetAnchorEnd ?? tsExtent.maxTs);
+  $: isFiltered = activeTimeWindow !== null;
+  $: canStepOlder = Boolean(activeTimeWindow && tsExtent.minTs != null && activeTimeWindow[0] > tsExtent.minTs + 0.5);
+  $: canStepNewer = Boolean(activeTimeWindow && tsExtent.maxTs != null && activeTimeWindow[1] < tsExtent.maxTs - 0.5);
+  $: activeStepLabel = RANGE_STEPS.find((s) => s.id === rangePreset)?.label || "";
+  $: filterLabel = customZoom ? "Custom" : (isFiltered ? activeStepLabel : "");
+  $: filterTitle = activeTimeWindow ? formatTimeRange(activeTimeWindow[0], activeTimeWindow[1]) : "";
+  $: allTimeCounts = (() => {
+    const sellCounts = countByKind(sells);
+    const buyCounts = countByKind(buys);
+    return {
+      sellGifts: sellCounts.gifts,
+      buyGifts: buyCounts.gifts,
+      sellTrades: sellCounts.trades,
+      buyTrades: buyCounts.trades,
+    };
+  })();
+
+  $: visibleBuys = activeTimeWindow
+    ? buys.filter((t) => t.timestamp >= activeTimeWindow[0] && t.timestamp <= activeTimeWindow[1])
+    : buys;
+  $: visibleSells = activeTimeWindow
+    ? sells.filter((t) => t.timestamp >= activeTimeWindow[0] && t.timestamp <= activeTimeWindow[1])
+    : sells;
+
+  function handleSelectRange(stepId) {
+    if (!isRangePresetEnabled(stepId, tsExtent.minTs, tsExtent.maxTs)) return;
+    rangePreset = stepId;
+    customZoom = null;
+    presetAnchorEnd = null;
+  }
+
+  function handleShowAll() {
+    rangePreset = "all";
+    customZoom = null;
+    presetAnchorEnd = null;
+  }
+
+  function handleZoom(range) {
+    if (!Array.isArray(range) || range.length < 2) return;
+    let t0 = Math.min(range[0], range[1]);
+    let t1 = Math.max(range[0], range[1]);
+    if (tsExtent.minTs != null && tsExtent.maxTs != null && tsExtent.maxTs > tsExtent.minTs) {
+      const fullSpan = tsExtent.maxTs - tsExtent.minTs;
+      const minSpan = Math.min(fullSpan, 60);
+      t0 = Math.max(tsExtent.minTs, t0);
+      t1 = Math.min(tsExtent.maxTs, t1);
+      if (t1 - t0 < minSpan) {
+        const mid = (t0 + t1) / 2;
+        t0 = Math.max(tsExtent.minTs, mid - minSpan / 2);
+        t1 = Math.min(tsExtent.maxTs, t0 + minSpan);
+        t0 = Math.max(tsExtent.minTs, t1 - minSpan);
+      }
+      if (t1 - t0 >= fullSpan * 0.985) {
+        handleShowAll();
+        return;
+      }
+    }
+    customZoom = [t0, t1];
+    presetAnchorEnd = null;
+  }
+
+  function handleStepWindow(direction) {
+    if (!activeTimeWindow) return;
+    const next = stepTimeWindow(activeTimeWindow, direction, tsExtent.minTs, tsExtent.maxTs);
+    if (!next) return;
+    if (customZoom) {
+      customZoom = next;
+    } else {
+      presetAnchorEnd = next[1] >= tsExtent.maxTs - 0.5 ? null : next[1];
+    }
+  }
+
+  function handleResetZoom() {
+    if (customZoom) {
+      customZoom = null;
+    }
+  }
+
+  // Reactive tallies that update when buys/sells, zoom window, OR settings change
   $: buyTallyTrades =
-    $settingsStore && tallyCounts(buys, "seller", true, "tallyReceived");
+    $settingsStore && tallyCounts(visibleBuys, "seller", true, "tallyReceived");
   $: buyTallyGifts =
-    $settingsStore && tallyCounts(buys, "seller", false, "tallyReceived");
+    $settingsStore && tallyCounts(visibleBuys, "seller", false, "tallyReceived");
   $: sellTallyTrades =
-    $settingsStore && tallyCounts(sells, "buyer", true, "tallySent");
+    $settingsStore && tallyCounts(visibleSells, "buyer", true, "tallySent");
   $: sellTallyGifts =
-    $settingsStore && tallyCounts(sells, "buyer", false, "tallySent");
+    $settingsStore && tallyCounts(visibleSells, "buyer", false, "tallySent");
 
   async function loadTradeData(forceRefresh = false) {
     if (!nationId.trim()) {
@@ -122,6 +227,10 @@ import {
     // Assign fetched values
     buys = fetchedBuys.trades;
     sells = fetchedSells.trades;
+    const nextExtent = getTradesTimestampExtent(buys, sells);
+    rangePreset = getDefaultRangePreset(nextExtent.minTs, nextExtent.maxTs);
+    customZoom = null;
+    presetAnchorEnd = null;
     lastCacheTime = fetchedBuys.cacheTime || fetchedSells.cacheTime || Date.now();
     loadedNationId = canonicalizeName(safeNation);
 
@@ -406,7 +515,7 @@ import {
       <UnsmurfTrades bind:nationId {loadTradeData} {loading} randomLoading={randomLoading} onRandom={handleRandom} />
 
       {#if nationId.trim().length > 2 && canonicalizedName !== loadedNationId}
-        <div class="bg-white dark:bg-gray-800 midnight:!bg-black midnight:!border midnight:!border-gray-600 rounded-xl shadow-lg mt-2">
+        <div class="nation-mobile-card bg-white dark:bg-gray-800 border border-gray-200/80 dark:border-gray-700/70 rounded-xl shadow-lg mt-2">
           <NationAlert {nationId} preview onSelect={(name) => { nationId = uncanonicalizeName(name); loadTradeData(); }} />
         </div>
       {/if}
@@ -430,6 +539,18 @@ import {
           onRefresh={() => loadTradeData(true)}
           onReport={() => { reportNationName = uncanonicalizeName(loadedNationId); showReportPopup = true; }}
           hasRecords={buys.length > 0 || sells.length > 0}
+          minTs={tsExtent.minTs}
+          maxTs={tsExtent.maxTs}
+          {rangePreset}
+          {customZoom}
+          {isFiltered}
+          {canStepOlder}
+          {canStepNewer}
+          visibleCount={visibleBuys.length + visibleSells.length}
+          totalCount={buys.length + sells.length}
+          {filterTitle}
+          onSelectRange={handleSelectRange}
+          onStepWindow={handleStepWindow}
         />
       </div>
     {/if}
@@ -437,6 +558,16 @@ import {
     <!-- Tables (stay visible until lookup is clicked) -->
     {#if lastCacheTime}
       {#if buys.length > 0 || sells.length > 0}
+        <TradeActivityPlot
+          {loading}
+          {buys}
+          {sells}
+          timeWindow={activeTimeWindow}
+          onZoom={handleZoom}
+          onResetZoom={handleResetZoom}
+          onShowAll={handleShowAll}
+        />
+
         <TallyTables
           {loading}
           {sellTallyGifts}
@@ -445,16 +576,24 @@ import {
           {buyTallyTrades}
           {makeTallyColumns}
           {makeTallyRows}
+          {filterLabel}
+          {filterTitle}
+          {allTimeCounts}
+          onShowAll={handleShowAll}
         />
 
         <DetailedTables
           {loading}
-          {buys}
-          {sells}
+          buys={visibleBuys}
+          sells={visibleSells}
           {makeTradeColumns}
           {makeTradeRows}
           {makeGiftColumns}
           {makeGiftRows}
+          {filterLabel}
+          {filterTitle}
+          {allTimeCounts}
+          onShowAll={handleShowAll}
         />
       {:else if !loading}
         <p class="text-gray-500 dark:text-gray-400 mt-6 text-sm">
