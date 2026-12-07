@@ -10,9 +10,24 @@
   export let makeTradeRows;
   export let makeGiftColumns;
   export let makeGiftRows;
+
+  $: tableSettingsKey = [
+    $settingsStore.dataFetched,
+    $settingsStore.showCTE,
+    $settingsStore.showPuppetmasters,
+    $settingsStore.redEpics,
+    $settingsStore.rainbowLegs,
+    $settingsStore.theme,
+    $settingsStore.midnightMode,
+    $settingsStore.linkTypeDetailedSent,
+    $settingsStore.linkTypeDetailedReceived,
+    $settingsStore.enableCTELink,
+    $settingsStore.linkTypeCTE,
+    $settingsStore.customLinkTemplate,
+  ].join("|");
 </script>
 
-{#key $settingsStore}
+{#key tableSettingsKey}
 <div class="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-4 gap-2.5 md:gap-4 mt-6">
   {#each [
     { title: 'Detailed Gifts Sent', columns: makeGiftColumns('buyer'), rows: makeGiftRows(sells, 'buyer', 'detailedSent') },

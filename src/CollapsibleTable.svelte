@@ -37,10 +37,14 @@
   let tableEl;
   let rootEl;
   let relativeDates = false;
+  let lastDefaultDateFormat;
   let fontsLoaded = false;
   let windowTimer = 0;
 
-  $: relativeDates = $settingsStore?.dateFormat === "relative";
+  $: if ($settingsStore?.dateFormat !== lastDefaultDateFormat) {
+    lastDefaultDateFormat = $settingsStore?.dateFormat;
+    relativeDates = lastDefaultDateFormat === "relative";
+  }
   $: if (containerWidth > 0 && fontsLoaded) {
     rebuild(containerWidth, rows, columns, visibleCount);
   }
@@ -363,8 +367,10 @@
     visibleCount = defaultRows;
   }
 
-  function onToggleDateFormat() {
-    relativeDates = !relativeDates;
+  function onToggleDateFormat(event) {
+    relativeDates = typeof event?.detail?.relative === "boolean"
+      ? event.detail.relative
+      : !relativeDates;
   }
 
   function handleCopy(event) {

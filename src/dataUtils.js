@@ -354,19 +354,17 @@ export function makeGiftRows(records, role, context) {
 }
 
 /**
- * Toggles the date format for the table containing the clicked cell.
- * The table component owns the state; this only asks it to switch.
+ * Toggles the date format across all detailed tables in sync.
+ * Each table component owns its state; this asks all tables to switch to the next state.
  * @param {Event} [event]
  */
 export function toggleDateFormat(event) {
   const table = event?.currentTarget?.closest?.(".data-table");
-  if (table) {
-    table.dispatchEvent(new CustomEvent("toggle-date-format", { bubbles: true }));
-    return;
-  }
+  const nextRelative = table ? !table.classList.contains("show-relative") : null;
+  const detail = nextRelative === null ? null : { relative: nextRelative };
   document
     .querySelectorAll(".data-table")
-    .forEach((t) => t.dispatchEvent(new CustomEvent("toggle-date-format", { bubbles: true })));
+    .forEach((t) => t.dispatchEvent(new CustomEvent("toggle-date-format", { bubbles: true, detail })));
 }
 
 export function getNationLink(nationName, context) {

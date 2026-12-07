@@ -7,6 +7,7 @@ import english from "hyphenation.en-us";
 import french from "hyphenation.fr";
 import german from "hyphenation.de";
 import { createNaturalCompare, naturalCompare, classicNaturalCompare } from './contextAwareSort.js';
+import { formatRelativeDuration } from './tradePlotUtils.js';
 
 
 // Normalize names using constant time patterns
@@ -261,12 +262,7 @@ export function formatDate(ts) {
   const yy = String(date.getFullYear()).slice(-2);
   const formatted = `${dd}/${mm}<wbr>/${yy}`;
 
-  const diffMs = now - date;
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  const diffYears = Math.floor(diffDays / 365);
-  const remainingDays = diffDays % 365;
-
-  const relative = diffYears > 0 ? `${diffYears}y ${remainingDays}d` : `${diffDays}d`;
+  const relative = formatRelativeDuration(ts, now.getTime());
 
   return { formatted, relative };
 }
