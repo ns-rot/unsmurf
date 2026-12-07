@@ -1,0 +1,822 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  RANGE_STEPS,
+  PERIOD_LADDER,
+  normalizeRarity,
+  getRarityPalette,
+  getDefaultRangePreset,
+  isRangePresetEnabled,
+  getRangeWindow,
+  stepTimeWindow,
+  computePinchTimeWindow,
+  getTradesTimestampExtent,
+  resolveAutoPeriod,
+  getPriceBinsPerDecade,
+  getVisiblePaidPriceBounds,
+  prepareNationTrades,
+  getLocalTimeBucket,
+  aggregatePanelData,
+  computeDotRadius,
+  computeGiftDotRadius,
+  computeBankDotRadius,
+  computeBankDotAlpha,
+  computeDotAlpha,
+  smoothVolumeValueSeries,
+  buildVolumeValueSeries,
+  mapMetricToY,
+  findSeriesPointAtTs,
+  createXScale,
+  createPaidYScale,
+  formatCompactPrice,
+  niceCeil,
+  formatPeriodUnit,
+  formatRelativeDuration,
+  findHoveredBucket,
+} from "../src/tradePlotUtils.js";
+
+function makeTrade(overrides = {}) {
+  return {
+    buyer: "alpha",
+    seller: "beta",
+    card_id: 101,
+    card_name: "Test Card",
+    season: 3,
+    category: "c",
+    price: 1.0,
+    timestamp: 1700000000,
+    ...overrides,
+  };
+}
+
+test("normalizeRarity maps known codes case-insensitively and defaults unknown to C", () => {
+  assert.equal(normalizeRarity("l"), "L");
+  assert.equal(normalizeRarity(" UR "), "UR");
+  assert.equal(normalizeRarity("unknown"), "C");
+  assert.equal(normalizeRarity(null), "C");
+});
+
+test("getRarityPalette honors redEpics, rainbowLegs, dark, and midnight modes", () => {
+  const light = getRarityPalette(false, false, { redEpics: true, rainbowLegs: true });
+  const lightOrange = getRarityPalette(false, false, { redEpics: false, rainbowLegs: false });
+  const midnight = getRarityPalette(true, true, { redEpics: true, rainbowLegs: true });
+
+  assert.notEqual(light.colors.E, lightOrange.colors.E);
+  assert.equal(light.isRainbowLegendary, true);
+  assert.equal(lightOrange.isRainbowLegendary, false);
+  assert.equal(midnight.colors.U, "#00E676");
+  assert.ok(midnight.rainbowStops.length >= 6);
+});
+
+test("NS time range helpers pick default, enforce span enablement, and anchor windows", () => {
+  assert.deepEqual(
+    RANGE_STEPS.map((s) => s.id),
+    ["28d", "3m", "1y", "all"]
+  );
+
+  const maxTs = 1750000000;
+  const shortMin = maxTs - 10 * 86400;
+  assert.equal(getDefaultRangePreset(shortMin, maxTs), "all");
+  assert.equal(isRangePresetEnabled("28d", shortMin, maxTs), false);
+  assert.equal(isRangePresetEnabled("all", shortMin, maxTs), true);
+  assert.equal(getRangeWindow("all", shortMin, maxTs), null);
+
+  const medMin = maxTs - 120 * 86400;
+  assert.equal(getDefaultRangePreset(medMin, maxTs), "28d");
+  assert.equal(isRangePresetEnabled("28d", medMin, maxTs), true);
+  assert.equal(isRangePresetEnabled("3m", medMin, maxTs), true);
+  assert.equal(isRangePresetEnabled("1y", medMin, maxTs), false);
+  assert.deepEqual(getRangeWindow("28d", medMin, maxTs), [maxTs - 28 * 86400, maxTs]);
+  assert.deepEqual(getRangeWindow("3m", medMin, maxTs), [maxTs - 90 * 86400, maxTs]);
+
+  // Explicit anchorEndTs shifts preset window backward and clamps cleanly
+  const shiftedEnd = maxTs - 40 * 86400;
+  assert.deepEqual(getRangeWindow("28d", medMin, maxTs, shiftedEnd), [shiftedEnd - 28 * 86400, shiftedEnd]);
+  assert.deepEqual(getRangeWindow("28d", medMin, maxTs, medMin + 5 * 86400), [medMin, medMin + 28 * 86400]);
+  assert.deepEqual(getRangeWindow("28d", medMin, maxTs, maxTs + 10 * 86400), [maxTs - 28 * 86400, maxTs]);
+});
+
+test("stepTimeWindow steps preset and custom windows across history and clamps at bounds", () => {
+  const minTs = 1700000000;
+  const day = 86400;
+  const maxTs = minTs + 70 * day;
+  const span = 28 * day;
+
+  // Step older from latest 28D window -> exact 28D shift
+  const w1 = stepTimeWindow([maxTs - span, maxTs], -1, minTs, maxTs);
+  assert.deepEqual(w1, [maxTs - 2 * span, maxTs - span]);
+
+  // Step older again -> clamps at minTs while preserving exact 28D span
+  const w2 = stepTimeWindow(w1, -1, minTs, maxTs);
+  assert.deepEqual(w2, [minTs, minTs + span]);
+
+  // At oldest bound -> returns null
+  assert.equal(stepTimeWindow(w2, -1, minTs, maxTs), null);
+
+  // Step newer back toward maxTs and clamp preserving exact span
+  const w3 = stepTimeWindow(w2, 1, minTs, maxTs);
+  assert.deepEqual(w3, [minTs + span, minTs + 2 * span]);
+  const w4 = stepTimeWindow(w3, 1, minTs, maxTs);
+  assert.deepEqual(w4, [maxTs - span, maxTs]);
+  assert.equal(stepTimeWindow(w4, 1, minTs, maxTs), null);
+
+  // Custom non-preset window also steps preserving span
+  const custom = [minTs + 12 * day, minTs + 22 * day];
+  assert.deepEqual(stepTimeWindow(custom, -1, minTs, maxTs), [minTs + 2 * day, minTs + 12 * day]);
+  assert.deepEqual(stepTimeWindow(custom, 1, minTs, maxTs), [minTs + 22 * day, minTs + 32 * day]);
+
+  // Full span / invalid inputs return null
+  assert.equal(stepTimeWindow([minTs, maxTs], -1, minTs, maxTs), null);
+  assert.equal(stepTimeWindow(null, -1, minTs, maxTs), null);
+  assert.equal(stepTimeWindow(custom, 0, minTs, maxTs), null);
+  assert.equal(stepTimeWindow(custom, -1, minTs, minTs), null);
+});
+
+test("computePinchTimeWindow zooms around anchor midpoint, pans with two fingers, and clamps safely", () => {
+  const minTs = 1700000000;
+  const maxTs = minTs + 100000;
+  const plotLeft = 50;
+  const plotRight = 450; // width = 400
+
+  // Zoom in 2x centered at plot midpoint (x = 250) on full window
+  const zoomInCenter = computePinchTimeWindow({
+    initStart: minTs,
+    initEnd: maxTs,
+    minTs,
+    maxTs,
+    plotLeft,
+    plotRight,
+    initDist: 100,
+    initMidX: 250,
+    currDist: 200,
+    currMidX: 250,
+  });
+  assert.ok(zoomInCenter);
+  assert.equal(zoomInCenter.isFullExtent, false);
+  assert.deepEqual(zoomInCenter.window, [minTs + 25000, minTs + 75000]);
+
+  // Zoom in 2x anchored at 25% of plot width (x = 150 -> anchorTs = minTs + 25000)
+  const zoomInOffCenter = computePinchTimeWindow({
+    initStart: minTs,
+    initEnd: maxTs,
+    minTs,
+    maxTs,
+    plotLeft,
+    plotRight,
+    initDist: 100,
+    initMidX: 150,
+    currDist: 200,
+    currMidX: 150,
+  });
+  assert.deepEqual(zoomInOffCenter.window, [minTs + 12500, minTs + 62500]);
+
+  // Zoom out wider than current 28% sub-window -> reaches full [minTs, maxTs] and flags isFullExtent
+  const zoomOutToFull = computePinchTimeWindow({
+    initStart: minTs + 30000,
+    initEnd: minTs + 58000,
+    minTs,
+    maxTs,
+    plotLeft,
+    plotRight,
+    initDist: 200,
+    initMidX: 250,
+    currDist: 50,
+    currMidX: 250,
+  });
+  assert.equal(zoomOutToFull.isFullExtent, true);
+  assert.deepEqual(zoomOutToFull.window, [minTs, maxTs]);
+
+  // Two-finger horizontal pan right (currMidX > initMidX) shifts window earlier (natural map drag)
+  const panRight = computePinchTimeWindow({
+    initStart: minTs + 40000,
+    initEnd: minTs + 60000,
+    minTs,
+    maxTs,
+    plotLeft,
+    plotRight,
+    initDist: 120,
+    initMidX: 200,
+    currDist: 120,
+    currMidX: 240, // +40px = +10% of 20000s span = 2000s earlier
+  });
+  assert.deepEqual(panRight.window, [minTs + 38000, minTs + 58000]);
+
+  // Clamp pan at lower bound while keeping window span intact
+  const panClampLeft = computePinchTimeWindow({
+    initStart: minTs + 1000,
+    initEnd: minTs + 21000,
+    minTs,
+    maxTs,
+    plotLeft,
+    plotRight,
+    initDist: 120,
+    initMidX: 200,
+    currDist: 120,
+    currMidX: 360,
+  });
+  assert.deepEqual(panClampLeft.window, [minTs, minTs + 20000]);
+
+  // Minimum 60-second floor + safe tiny initDist floor
+  const minFloor = computePinchTimeWindow({
+    initStart: minTs + 5000,
+    initEnd: minTs + 5500,
+    minTs,
+    maxTs,
+    plotLeft,
+    plotRight,
+    initDist: 2,
+    initMidX: 250,
+    currDist: 500,
+    currMidX: 250,
+  });
+  assert.equal(Math.round(minFloor.window[1] - minFloor.window[0]), 60);
+
+  // Invalid inputs return null
+  assert.equal(computePinchTimeWindow(null), null);
+  assert.equal(
+    computePinchTimeWindow({
+      initStart: minTs,
+      initEnd: minTs,
+      minTs,
+      maxTs,
+      plotLeft,
+      plotRight,
+      initDist: 100,
+      initMidX: 250,
+      currDist: 200,
+      currMidX: 250,
+    }),
+    null
+  );
+  assert.equal(
+    computePinchTimeWindow({
+      initStart: minTs,
+      initEnd: maxTs,
+      minTs,
+      maxTs,
+      plotLeft: 200,
+      plotRight: 200,
+      initDist: 100,
+      initMidX: 200,
+      currDist: 200,
+      currMidX: 200,
+    }),
+    null
+  );
+});
+
+test("getTradesTimestampExtent handles empty, invalid, single-sided inputs and matches prepareNationTrades", () => {
+  assert.deepEqual(getTradesTimestampExtent([], []), { minTs: null, maxTs: null });
+  assert.deepEqual(getTradesTimestampExtent(null, undefined), { minTs: null, maxTs: null });
+  assert.deepEqual(
+    getTradesTimestampExtent(
+      [
+        { timestamp: 0, price: 1 },
+        { timestamp: -10, price: 1 },
+        { timestamp: 1700000000, price: -1 },
+        { timestamp: "1700000000", price: 1 },
+        null,
+      ],
+      []
+    ),
+    { minTs: null, maxTs: null }
+  );
+
+  const singleBuy = [makeTrade({ timestamp: 1700000100, price: 0 })];
+  assert.deepEqual(getTradesTimestampExtent(singleBuy, []), { minTs: 1700000100, maxTs: 1700000100 });
+
+  const singleSell = [makeTrade({ timestamp: 1700000500, price: 5 })];
+  assert.deepEqual(getTradesTimestampExtent([], singleSell), { minTs: 1700000500, maxTs: 1700000500 });
+
+  const buys = [
+    makeTrade({ timestamp: 1700000200, price: 1 }),
+    { timestamp: 1600000000, price: -5 },
+    makeTrade({ timestamp: 1700000900, price: 0 }),
+  ];
+  const sells = [
+    makeTrade({ timestamp: 1700000050, price: 2 }),
+    { timestamp: NaN, price: 1 },
+  ];
+  const extent = getTradesTimestampExtent(buys, sells);
+  const prepared = prepareNationTrades(buys, sells);
+  assert.deepEqual(extent, { minTs: 1700000050, maxTs: 1700000900 });
+  assert.equal(extent.minTs, prepared.minTs);
+  assert.equal(extent.maxTs, prepared.maxTs);
+});
+
+test("resolveAutoPeriod scales smoothly across 15 intervals keeping ~30-120 buckets", () => {
+  assert.equal(PERIOD_LADDER.length, 15);
+
+  const spans = [
+    [60, "1s"],
+    [300, "10s"],
+    [1800, "1m"],
+    [8 * 3600, "5m"],
+    [24 * 3600, "30m"],
+    [3 * 86400, "1h"],
+    [7 * 86400, "3h"],
+    [14 * 86400, "6h"],
+    [28 * 86400, "12h"],
+    [60 * 86400, "1d"],
+    [90 * 86400, "2d"],
+    [365 * 86400, "1w"],
+    [730 * 86400, "2w"],
+    [6 * 365 * 86400, "1mo"],
+  ];
+
+  const secById = Object.fromEntries(PERIOD_LADDER.map((p) => [p.id, p.sec]));
+  for (const [spanSec, expectedId] of spans) {
+    const id = resolveAutoPeriod(spanSec);
+    assert.equal(id, expectedId, `span=${spanSec}s`);
+    const estBuckets = spanSec / secById[id];
+    assert.ok(estBuckets >= 25 && estBuckets <= 125, `span=${spanSec}s -> ${estBuckets} buckets`);
+  }
+
+  assert.equal(getPriceBinsPerDecade("1s"), 24);
+  assert.equal(getPriceBinsPerDecade("10s"), 24);
+  assert.equal(getPriceBinsPerDecade("1m"), 24);
+  assert.equal(getPriceBinsPerDecade("15m"), 12);
+  assert.equal(getPriceBinsPerDecade("1h"), 12);
+  assert.equal(getPriceBinsPerDecade("12h"), 8);
+  assert.equal(getPriceBinsPerDecade("1d"), 6);
+  assert.equal(getPriceBinsPerDecade("2d"), 6);
+  assert.equal(getPriceBinsPerDecade("1w"), 4);
+  assert.equal(getPriceBinsPerDecade("1mo"), 4);
+});
+
+test("getLocalTimeBucket and buildVolumeValueSeries stay contiguous across all 15 step types", () => {
+  const ts = 1715515205;
+  for (const step of PERIOD_LADDER) {
+    const cache = new Map();
+    const b1 = getLocalTimeBucket(ts, step.id, cache);
+    const b2 = getLocalTimeBucket(ts, step.id, cache);
+    assert.equal(b1.index, b2.index, `cache mismatch for ${step.id}`);
+    assert.ok(ts >= b1.startSec && ts < b1.endSec, `bounds mismatch for ${step.id}`);
+
+    const series = buildVolumeValueSeries([], step.id, ts, ts + step.sec * 4);
+    assert.ok(series.length >= 4 && series.length <= 6, `series len=${series.length} for ${step.id}`);
+    for (let i = 1; i < series.length; i++) {
+      assert.equal(series[i].timeStart, series[i - 1].timeEnd, `gap in ${step.id}`);
+    }
+  }
+});
+
+test("createXScale formats sub-minute and sub-hour clock ticks cleanly", () => {
+  const t0 = 1715515200;
+  const xSec = createXScale(t0, t0 + 120, 44, 500);
+  assert.ok(xSec.ticks.length >= 2);
+  assert.match(xSec.ticks[0].label, /^\d{2}:\d{2}:\d{2}$/);
+
+  const xMin = createXScale(t0, t0 + 3600, 44, 500);
+  assert.ok(xMin.ticks.length >= 2);
+  assert.match(xMin.ticks[0].label, /^\d{2}:\d{2}$/);
+});
+
+test("prepareNationTrades separates incoming and outgoing bank transfers cleanly", () => {
+  const t0 = 1700000000;
+  const masterMap = {
+    puppet_a: "master_one",
+    puppet_b: "master_one",
+  };
+  const resolveMaster = (name) => masterMap[name] || name;
+
+  const buys = [
+    makeTrade({ buyer: "me", seller: "banker_1", card_id: 500, season: 3, category: "c", price: 0, timestamp: t0 + 60 }),
+    makeTrade({ buyer: "me", seller: "puppet_b", card_id: 501, season: 3, category: "c", price: 0, timestamp: t0 + 120 }),
+    makeTrade({ buyer: "me", seller: "receiver_1", card_id: 600, season: 3, category: "c", price: 10, timestamp: t0 + 300 }),
+    makeTrade({ buyer: "me", seller: "market_seller", card_id: 700, season: 3, category: "l", price: 25, timestamp: t0 + 500 }),
+    makeTrade({ buyer: "me", seller: "friend_1", card_id: 701, season: 3, category: "u", price: 0, timestamp: t0 + 510 }),
+    makeTrade({ buyer: "me", seller: "late_partner", card_id: 800, season: 3, category: "c", price: 0, timestamp: t0 + 9 * 86400 }),
+  ];
+
+  const sells = [
+    makeTrade({ buyer: "banker_1", seller: "me", card_id: 500, season: 3, category: "c", price: 10, timestamp: t0 }),
+    makeTrade({ buyer: "puppet_a", seller: "me", card_id: 501, season: 3, category: "c", price: 10, timestamp: t0 + 100 }),
+    makeTrade({ buyer: "receiver_1", seller: "me", card_id: 600, season: 3, category: "c", price: 0, timestamp: t0 + 340 }),
+    makeTrade({ buyer: "late_partner", seller: "me", card_id: 800, season: 3, category: "c", price: 10, timestamp: t0 }),
+    makeTrade({ buyer: "pal", seller: "me", card_id: 900, season: 3, category: "r", price: 0, timestamp: t0 + 600 }),
+  ];
+
+  const prepared = prepareNationTrades(buys, sells, resolveMaster);
+
+  assert.equal(prepared.outbound.paid.count, 1);
+  assert.equal(prepared.outbound.paid.records[0].raw.card_id, 800);
+  assert.equal(prepared.outbound.gifts.count, 1);
+  assert.equal(prepared.outbound.gifts.records[0].raw.card_id, 900);
+  assert.equal(prepared.outbound.bank.count, 1);
+  assert.equal(prepared.outbound.bank.records[0].raw.card_id, 600);
+  assert.equal(prepared.outbound.bank.records[0].price, 10);
+
+  assert.equal(prepared.inbound.paid.count, 1);
+  assert.equal(prepared.inbound.paid.records[0].raw.card_id, 700);
+  assert.equal(prepared.inbound.gifts.count, 2);
+  assert.equal(prepared.inbound.bank.count, 2);
+});
+
+test("aggregatePanelData separates paid, gift, and bank strips and excludes gifts from paidSeries", () => {
+  const day0 = 1700000000;
+  const day2 = day0 + 2 * 86400;
+  const prepared = prepareNationTrades(
+    [
+      makeTrade({ buyer: "me", seller: "s1", card_id: 1, price: 2.5, category: "u", timestamp: day0 }),
+      makeTrade({ buyer: "me", seller: "s2", card_id: 2, price: 7.5, category: "r", timestamp: day0 + 30 }),
+      ...Array.from({ length: 10 }, (_, idx) =>
+        makeTrade({ buyer: "me", seller: "g1", card_id: 50 + idx, price: 0, category: "l", timestamp: day0 + 86400 + idx })
+      ),
+      makeTrade({ buyer: "me", seller: "bank", card_id: 99, price: 0, category: "c", timestamp: day2 + 10 }),
+    ],
+    [
+      makeTrade({ buyer: "bank", seller: "me", card_id: 99, price: 10, category: "c", timestamp: day2 }),
+    ]
+  );
+
+  const inboundAgg = aggregatePanelData(prepared.inbound, {
+    period: "1d",
+    seriesMinTs: day0,
+    seriesMaxTs: day2,
+  });
+
+  assert.equal(inboundAgg.paidTotal, 2);
+  assert.equal(inboundAgg.paidValue, 10);
+  assert.equal(inboundAgg.giftTotal, 10);
+  assert.equal(inboundAgg.bankCount, 1);
+  assert.equal(inboundAgg.bankValue, 10);
+  assert.equal(inboundAgg.paidBuckets.length, 2);
+  assert.equal(inboundAgg.giftBuckets.length, 1);
+  assert.equal(inboundAgg.bankBuckets.length, 1);
+
+  assert.equal(inboundAgg.paidSeries.length, 3);
+  assert.equal(inboundAgg.paidSeries[0].volume, 2);
+  assert.equal(inboundAgg.paidSeries[0].value, 10);
+  assert.equal(inboundAgg.paidSeries[1].volume, 0);
+  assert.equal(inboundAgg.paidSeries[2].volume, 0);
+
+  const hit = findSeriesPointAtTs(inboundAgg.paidSeries, day0 + 10);
+  assert.equal(hit?.volume, 2);
+  assert.equal(mapMetricToY(0, 100, 10, 200), 200);
+  assert.equal(mapMetricToY(100, 100, 10, 200), 10);
+  assert.equal(mapMetricToY(25, 100, 10, 200, "linear"), 152.5);
+  assert.equal(mapMetricToY(50, 100, 10, 200, "linear"), 105);
+  assert.ok(mapMetricToY(25, 100, 10, 200, "log") < 105);
+});
+
+test("smoothVolumeValueSeries damps isolated spikes, preserves raw totals, and leaves distant gaps at zero", () => {
+  const pts = Array.from({ length: 20 }, (_, i) => ({
+    volume: i === 2 ? 10 : 0,
+    value: i === 2 ? 100 : 0,
+  }));
+  smoothVolumeValueSeries(pts);
+
+  // Raw values stay intact for tooltips
+  assert.equal(pts[2].volume, 10);
+  assert.equal(pts[3].volume, 0);
+  assert.equal(pts[2].value, 100);
+
+  // Isolated spike is smoothed smoothly into neighbors without overflowing
+  assert.ok(pts[2].smoothVolume > 0 && pts[2].smoothVolume < 10);
+  assert.ok(pts[3].smoothVolume > 0 && pts[3].smoothVolume < pts[2].smoothVolume);
+  assert.ok(pts[2].smoothValue > 0 && pts[2].smoothValue < 100);
+
+  // Distant empty periods farther than kernel radius stay exact 0
+  assert.equal(pts[18].smoothVolume, 0);
+  assert.equal(pts[18].smoothValue, 0);
+});
+
+test("dot radius and alpha helpers stay within bounds and scale monotonically", () => {
+  assert.equal(computeDotRadius(1), 2.0);
+  assert.ok(computeDotRadius(100) > computeDotRadius(10));
+  assert.equal(computeDotRadius(5000), 17.5);
+  assert.ok(computeGiftDotRadius(5000) <= 13.5);
+  assert.equal(computeBankDotRadius(0, 2500), 2.0);
+  assert.ok(computeBankDotRadius(30, 2500) < 4.0);
+  assert.equal(computeBankDotRadius(2500, 2500), 13.0);
+  assert.ok(computeBankDotRadius(100000, 2500) <= 13.0);
+  assert.ok(computeBankDotAlpha(30, 2500) < computeBankDotAlpha(2500, 2500));
+  assert.equal(computeBankDotAlpha(2500, 2500), 0.94);
+  assert.ok(computeDotAlpha(1, false, false) < computeDotAlpha(100, false, false));
+});
+
+test("createPaidYScale and findHoveredBucket handle edge cases and largest-first overlap", () => {
+  const yScale = createPaidYScale({
+    hasPaid: true,
+    minPaid: 0.01,
+    maxPaid: 1000,
+    plotTop: 12,
+    plotBottom: 196,
+  });
+  assert.ok(yScale.toY(1000) < yScale.toY(10));
+  assert.ok(yScale.toY(10) < yScale.toY(0.01));
+
+  const yEmpty = createPaidYScale({ hasPaid: false, minPaid: null, maxPaid: null, plotTop: 12, plotBottom: 196 });
+  assert.equal(yEmpty.ticks.length, 0);
+  assert.ok(Number.isFinite(yEmpty.toY(10)));
+
+  const xEmpty = createXScale(null, null, 44, 500);
+  assert.ok(Number.isFinite(xEmpty.toX(1700000000)));
+  assert.equal(formatCompactPrice(0), "0");
+  assert.equal(formatCompactPrice(1000), "1k");
+
+  const big = { id: "big", sx: 100, sy: 100, sr: 14 };
+  const small = { id: "small", sx: 100, sy: 100, sr: 4 };
+  assert.equal(findHoveredBucket([big, small], 100, 100)?.id, "small");
+  assert.equal(findHoveredBucket([big, small], 110, 100)?.id, "big");
+});
+
+test("niceCeil, formatPeriodUnit, getVisiblePaidPriceBounds, and linear scaling work cleanly", () => {
+  assert.equal(niceCeil(0), 0);
+  assert.equal(niceCeil(0.25), 0.25);
+  assert.equal(niceCeil(1), 1);
+  assert.equal(niceCeil(17.38), 20);
+  assert.equal(niceCeil(52), 60);
+  assert.equal(niceCeil(1420), 1500);
+
+  assert.equal(formatPeriodUnit("1s"), "/s");
+  assert.equal(formatPeriodUnit("1m"), "/min");
+  assert.equal(formatPeriodUnit("12h"), "/12h");
+  assert.equal(formatPeriodUnit("1d"), "/day");
+  assert.equal(formatPeriodUnit("1w"), "/wk");
+  assert.equal(formatPeriodUnit("1mo"), "/mo");
+
+  const t0 = 1700000000;
+  const prepared = prepareNationTrades(
+    [
+      makeTrade({ buyer: "me", seller: "s1", card_id: 1, price: 100, category: "c", timestamp: t0 }),
+      makeTrade({ buyer: "me", seller: "s2", card_id: 2, price: 102, category: "c", timestamp: t0 + 60 }),
+      makeTrade({ buyer: "me", seller: "s3", card_id: 3, price: 200, category: "c", timestamp: t0 + 86400 }),
+    ],
+    [
+      makeTrade({ buyer: "b1", seller: "me", card_id: 4, price: 0.5, category: "c", timestamp: t0 + 120 }),
+    ]
+  );
+
+  assert.deepEqual(getVisiblePaidPriceBounds([], null), { hasPaid: false, minPaid: null, maxPaid: null });
+  assert.deepEqual(getVisiblePaidPriceBounds([prepared.inbound, prepared.outbound], null), {
+    hasPaid: true,
+    minPaid: 0.5,
+    maxPaid: 200,
+  });
+  assert.deepEqual(getVisiblePaidPriceBounds([prepared.inbound, prepared.outbound], [t0, t0 + 100]), {
+    hasPaid: true,
+    minPaid: 100,
+    maxPaid: 102,
+  });
+
+  const wideLinScale = createPaidYScale({
+    hasPaid: true,
+    minPaid: 2,
+    maxPaid: 95,
+    plotTop: 12,
+    plotBottom: 196,
+    scaleMode: "linear",
+  });
+  assert.equal(wideLinScale.ticks[0].value, 0);
+  assert.ok(wideLinScale.toY(95) < wideLinScale.toY(50));
+  assert.ok(wideLinScale.toY(50) < wideLinScale.toY(0));
+
+  const tightLinScale = createPaidYScale({
+    hasPaid: true,
+    minPaid: 90,
+    maxPaid: 100,
+    plotTop: 12,
+    plotBottom: 196,
+    scaleMode: "linear",
+  });
+  assert.ok(tightLinScale.ticks[0].value > 0);
+  assert.ok(tightLinScale.toY(100) < tightLinScale.toY(90));
+
+  const flatLinScale = createPaidYScale({
+    hasPaid: true,
+    minPaid: 100,
+    maxPaid: 100,
+    plotTop: 12,
+    plotBottom: 196,
+    scaleMode: "linear",
+  });
+  assert.ok(flatLinScale.ticks.length >= 2);
+  assert.ok(Number.isFinite(flatLinScale.toY(100)));
+
+  const linAgg = aggregatePanelData(prepared.inbound, {
+    period: "1mo",
+    scaleMode: "linear",
+    linearMinPrice: 0,
+    linearMaxPrice: 200,
+  });
+  assert.equal(linAgg.paidBuckets.length, 2);
+  const merged = linAgg.paidBuckets.find((b) => b.count === 2);
+  assert.equal(merged?.plotPrice, 101);
+});
+
+test("aggregatePanelData groups partners via resolvePartnerGroup and builds top-3 card tallies across Paid, Gift, and Bank", () => {
+  const t0 = 1700000000;
+  const masterMap = {
+    puppet_a: "master_one",
+    puppet_b: "master_one",
+  };
+  const resolveMaster = (name) => masterMap[name] || name;
+
+  const buys = [
+    // Paid trades on same day/price/rarity: 2 puppets of master_one + 3 distinct solo traders
+    makeTrade({ buyer: "me", seller: "puppet_a", card_id: 10, card_name: "Alpha Card", season: 3, price: 10, timestamp: t0 }),
+    makeTrade({ buyer: "me", seller: "puppet_a", card_id: 10, card_name: "Alpha Card", season: 3, price: 10, timestamp: t0 + 10 }),
+    makeTrade({ buyer: "me", seller: "puppet_b", card_id: 10, card_name: "Alpha Card", season: 3, price: 10, timestamp: t0 + 20 }),
+    makeTrade({ buyer: "me", seller: "solo_1", card_id: 20, card_name: "Beta Card", season: 2, price: 10, timestamp: t0 + 30 }),
+    makeTrade({ buyer: "me", seller: "solo_1", card_id: 20, card_name: "Beta Card", season: 2, price: 10, timestamp: t0 + 40 }),
+    makeTrade({ buyer: "me", seller: "solo_2", card_id: 30, card_name: "Gamma Card", season: 1, price: 10, timestamp: t0 + 50 }),
+    makeTrade({ buyer: "me", seller: "solo_3", card_id: 40, card_name: "Delta Card", season: 4, price: 10, timestamp: t0 + 60 }),
+    // Gift trades
+    makeTrade({ buyer: "me", seller: "gift_pal", card_id: 50, card_name: "Gift Card", season: 3, price: 0, timestamp: t0 + 70 }),
+    makeTrade({ buyer: "me", seller: "gift_pal", card_id: 50, card_name: "Gift Card", season: 3, price: 0, timestamp: t0 + 80 }),
+    // Bank gift leg (matched against sell)
+    makeTrade({ buyer: "me", seller: "puppet_b", card_id: 99, card_name: "Bounce Card", season: 3, price: 0, timestamp: t0 + 120 }),
+  ];
+
+  const sells = [
+    makeTrade({ buyer: "puppet_a", seller: "me", card_id: 99, card_name: "Bounce Card", season: 3, price: 50, timestamp: t0 + 100 }),
+  ];
+
+  const prepared = prepareNationTrades(buys, sells, resolveMaster);
+
+  // 1. Puppetmaster grouping
+  const puppetAgg = aggregatePanelData(prepared.inbound, {
+    period: "1d",
+    resolvePartnerGroup: (rawName) => {
+      const m = resolveMaster(rawName.toLowerCase());
+      return { key: m, label: m };
+    },
+  });
+
+  const paidB = puppetAgg.paidBuckets[0];
+  assert.equal(paidB.uniquePartners, 4);
+  assert.equal(paidB.topPartners.length, 3);
+  assert.deepEqual(paidB.topPartners[0], { name: "master_one", count: 3, groupedCount: 2 });
+  assert.deepEqual(paidB.topPartners[1], { name: "solo_1", count: 2, groupedCount: 1 });
+
+  assert.equal(paidB.uniqueCards, 4);
+  assert.equal(paidB.topCards.length, 3);
+  assert.deepEqual(paidB.topCards[0], { name: "Alpha Card", season: 3, cardId: 10, count: 3 });
+  assert.deepEqual(paidB.topCards[1], { name: "Beta Card", season: 2, cardId: 20, count: 2 });
+
+  const giftB = puppetAgg.giftBuckets[0];
+  assert.equal(giftB.uniqueCards, 1);
+  assert.deepEqual(giftB.topCards[0], { name: "Gift Card", season: 3, cardId: 50, count: 2 });
+
+  const bankB = puppetAgg.bankBuckets[0];
+  assert.equal(bankB.uniquePartners, 1);
+  assert.deepEqual(bankB.topPartners[0], { name: "master_one", count: 1, groupedCount: 1 });
+  assert.equal(bankB.uniqueCards, 1);
+  assert.deepEqual(bankB.topCards[0], { name: "Bounce Card", season: 3, cardId: 99, count: 1 });
+
+  // 2. Similar-name grouping (label: null picks lexicographically earliest raw name)
+  const simPrepared = prepareNationTrades(
+    [
+      makeTrade({ buyer: "me", seller: "farm_03", card_id: 1, card_name: "Card A", season: 1, price: 5, timestamp: t0 }),
+      makeTrade({ buyer: "me", seller: "farm_01", card_id: 1, card_name: "Card A", season: 1, price: 5, timestamp: t0 + 10 }),
+      makeTrade({ buyer: "me", seller: "farm_02", card_id: 2, card_name: "Card B", season: 1, price: 5, timestamp: t0 + 20 }),
+    ],
+    []
+  );
+  const simAgg = aggregatePanelData(simPrepared.inbound, {
+    period: "1d",
+    resolvePartnerGroup: (rawName) => ({
+      key: rawName.replace(/\d+$/, "@@"),
+      label: null,
+    }),
+  });
+  assert.equal(simAgg.paidBuckets[0].uniquePartners, 1);
+  assert.deepEqual(simAgg.paidBuckets[0].topPartners[0], {
+    name: "farm_01",
+    count: 3,
+    groupedCount: 3,
+  });
+});
+
+test("formatRelativeDuration formats minutes up to 120, hours, days+hours < 4d, days, and years", () => {
+  const nowSec = 1800000000;
+  const nowMs = nowSec * 1000;
+
+  assert.equal(formatRelativeDuration(nowSec, nowMs), "0 min");
+  assert.equal(formatRelativeDuration(nowSec - 45 * 60, nowMs), "45 min");
+  assert.equal(formatRelativeDuration(nowSec - 120 * 60, nowMs), "120 min");
+  assert.equal(formatRelativeDuration(nowSec - 121 * 60, nowMs), "2hr");
+  assert.equal(formatRelativeDuration(nowSec - (23 * 3600 + 59 * 60), nowMs), "23hr");
+  assert.equal(formatRelativeDuration(nowSec - 24 * 3600, nowMs), "1d 0hr");
+  assert.equal(formatRelativeDuration(nowSec - (3 * 86400 + 23 * 3600 + 59 * 60), nowMs), "3d 23hr");
+  assert.equal(formatRelativeDuration(nowSec - 4 * 86400, nowMs), "4d");
+  assert.equal(formatRelativeDuration(nowSec - 365 * 86400, nowMs), "1y 0d");
+  assert.equal(formatRelativeDuration(nowSec + 300, nowMs), "0 min");
+  assert.equal(formatRelativeDuration(0, nowMs), "");
+  assert.equal(formatRelativeDuration(NaN, nowMs), "");
+});
+
+test("linear scale caps extreme outliers per panel/zoom without collapsing on repeated floor trades", () => {
+  const t0 = 1700000000;
+  const normalPlusOutlier = Array.from({ length: 20 }, (_, i) =>
+    makeTrade({ buyer: "me", seller: `s${i}`, card_id: i + 1, price: i + 1, timestamp: t0 + i * 86400 })
+  );
+  normalPlusOutlier.push(
+    makeTrade({ buyer: "me", seller: "whale", card_id: 999, price: 500, timestamp: t0 + 20 * 86400 })
+  );
+
+  const prep1 = prepareNationTrades(normalPlusOutlier, []);
+  const agg1 = aggregatePanelData(prep1.inbound, { period: "1d", scaleMode: "linear" });
+  assert.ok(agg1.linearCap != null && agg1.linearCap > 15 && agg1.linearCap < 500);
+
+  const cappedBucket = agg1.paidBuckets.find((b) => b.isCapped);
+  assert.ok(cappedBucket);
+  assert.equal(cappedBucket.minPrice, 500);
+  assert.equal(cappedBucket.maxPrice, 500);
+  assert.ok(agg1.paidBuckets.some((b) => !b.isCapped && b.minPrice <= 20));
+
+  const yScale = createPaidYScale({
+    hasPaid: true,
+    minPaid: agg1.minPaid,
+    maxPaid: agg1.maxPaid,
+    plotTop: 12,
+    plotBottom: 196,
+    scaleMode: "linear",
+    linearCap: agg1.linearCap,
+  });
+  assert.equal(yScale.toY(500), 12);
+  assert.ok(yScale.ticks[yScale.ticks.length - 1].label.endsWith("+"));
+
+  // Zooming out the outlier leaves no cap and scopes linear ceiling to zoomed trades
+  const zoomedAgg = aggregatePanelData(prep1.inbound, {
+    period: "1d",
+    scaleMode: "linear",
+    timeWindow: [t0, t0 + 19 * 86400],
+  });
+  assert.equal(zoomedAgg.linearCap, null);
+  assert.equal(zoomedAgg.maxPaid, 20);
+
+  // Uniform distribution does not trigger artificial capping
+  const uniform = Array.from({ length: 10 }, (_, i) =>
+    makeTrade({ buyer: "me", seller: `u${i}`, card_id: i + 1, price: (i + 1) * 10, timestamp: t0 + i * 86400 })
+  );
+  const prepUniform = prepareNationTrades(uniform, []);
+  const aggUniform = aggregatePanelData(prepUniform.inbound, { period: "1d", scaleMode: "linear" });
+  assert.equal(aggUniform.linearCap, null);
+
+  // Farmer dataset: 100 repeated 0.01 trades + 20 mid trades (5..50) + 1 outlier 800
+  const farmerTrades = [
+    ...Array.from({ length: 100 }, (_, i) =>
+      makeTrade({ buyer: "me", seller: "farmer", card_id: i + 1, price: 0.01, timestamp: t0 + (i % 2) * 86400 })
+    ),
+    ...Array.from({ length: 20 }, (_, i) =>
+      makeTrade({ buyer: "me", seller: `m${i}`, card_id: 200 + i, price: 5 + i * 2.25, timestamp: t0 + (i + 2) * 86400 })
+    ),
+    makeTrade({ buyer: "me", seller: "whale2", card_id: 999, price: 800, timestamp: t0 + 25 * 86400 }),
+  ];
+  const prepFarmer = prepareNationTrades(farmerTrades, []);
+  const aggFarmer = aggregatePanelData(prepFarmer.inbound, { period: "1d", scaleMode: "linear" });
+  assert.ok(aggFarmer.linearCap != null && aggFarmer.linearCap >= 20 && aggFarmer.linearCap < 800);
+});
+
+test("300k synthetic trades detect bank transfers and aggregate well under 500ms", () => {
+  const N = 150000;
+  const buys = new Array(N);
+  const sells = new Array(N);
+  const cats = ["c", "u", "r", "ur", "e", "l"];
+  for (let i = 0; i < N; i++) {
+    const ts = 1546300800 + (i % 1500) * 86400 + (i % 86400);
+    const isBankPair = i % 50 === 0;
+    buys[i] = {
+      buyer: "big_trader",
+      seller: `puppet_${i % 200}`,
+      card_id: isBankPair ? 999999 : i % 5000,
+      card_name: "Card",
+      season: (i % 4) + 1,
+      category: cats[i % 10 === 0 ? (i % 6) : 0],
+      price: isBankPair ? 0 : (i % 5 === 0 ? Math.pow(10, (i % 50) / 10 - 2) : 0.01),
+      timestamp: ts,
+    };
+    sells[i] = {
+      buyer: `puppet_${i % 200}`,
+      seller: "big_trader",
+      card_id: isBankPair ? 999999 : (i + 1000) % 5000,
+      card_name: "Card",
+      season: (i % 4) + 1,
+      category: "c",
+      price: isBankPair ? 10 : 0.05,
+      timestamp: ts - 10,
+    };
+  }
+
+  const t0 = performance.now();
+  const prepared = prepareNationTrades(buys, sells);
+  const period = resolveAutoPeriod(prepared.maxTs - prepared.minTs);
+  const inAgg = aggregatePanelData(prepared.inbound, {
+    period,
+    seriesMinTs: prepared.minTs,
+    seriesMaxTs: prepared.maxTs,
+  });
+  const outAgg = aggregatePanelData(prepared.outbound, {
+    period,
+    seriesMinTs: prepared.minTs,
+    seriesMaxTs: prepared.maxTs,
+  });
+  const elapsedMs = performance.now() - t0;
+
+  assert.equal(inAgg.bankCount, 3000);
+  assert.ok(outAgg.paidBuckets.length > 0);
+  assert.ok(elapsedMs < 500, `Expected < 500ms, got ${elapsedMs.toFixed(1)}ms`);
+});
