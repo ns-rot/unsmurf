@@ -24,6 +24,7 @@ func run() int {
 		userAgent = flag.String("user-agent", unsmurf.DefaultUserAgent, "User-Agent sent to NationStates and Google")
 		timeout   = flag.Duration("timeout", 2*time.Minute, "per-request HTTP timeout")
 		workers   = flag.Int("workers", 0, "parallel regex workers (0 = CPU count, capped at 8)")
+		seed      = flag.Bool("seed", true, "seed historical allNations archive from upstream if missing")
 		verbose   = flag.Bool("v", false, "enable debug logging")
 	)
 	flag.Usage = func() {
@@ -64,6 +65,10 @@ func run() int {
 		config.HTTP.Client.Timeout = *timeout
 	}
 	config.NationStates.UserAgent = *userAgent
+	if !*seed {
+		config.NationStates.SeedAllNationsURL = ""
+		config.NationStates.SeedWANationsURL = ""
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

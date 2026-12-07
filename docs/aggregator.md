@@ -89,4 +89,9 @@ replacing `cfg.HTTP` with a custom `*HTTPClient`.
 - The 50% shrink guards remain: the generator refuses to overwrite a file with
   data that is less than half its previous size.
 - `NationStatesConfig` controls the two API URLs, User-Agent, minimum
-  completeness thresholds, and Brotli quality.
+  completeness thresholds, Brotli quality, and optional initial archive
+  seeding (`SeedAllNationsURL` / `SeedWANationsURL`, enabled in `DefaultConfig()`
+  and controllable via `-seed=false`).
+- `HTTPClient` honors `RateLimit-*` and `Retry-After` headers across requests
+  to the same host and fails fast without sleeping when a server-requested wait
+  or cumulative retry wait exceeds `MaxRetryAfter` (default `2m`).

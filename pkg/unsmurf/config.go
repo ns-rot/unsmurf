@@ -98,19 +98,33 @@ func (o RegexOptions) withDefaults() RegexOptions {
 	return o
 }
 
-// NationStatesConfig controls the two NationStates API requests.
+// DefaultSeedAllNationsURL and DefaultSeedWANationsURL are the upstream static
+// data branch URLs used to seed a missing historical archive on initial setup.
+const (
+	DefaultSeedAllNationsURL = "https://raw.githubusercontent.com/ns-rot/unsmurf/data/static/allNations.txt.br"
+	DefaultSeedWANationsURL  = "https://raw.githubusercontent.com/ns-rot/unsmurf/data/static/currentWANations.txt"
+)
+
+// NationStatesConfig controls the two NationStates API requests and optional
+// initial archive seeding.
 //
 // NationsSource and MembersSource take precedence over NationsURL and
 // MembersURL when set, allowing offline files or custom fetchers.
 type NationStatesConfig struct {
-	NationsURL     string
-	MembersURL     string
-	NationsSource  Source
-	MembersSource  Source
-	UserAgent      string
-	MinNations     int
-	MinWAMembers   int
-	ArchiveQuality int
+	NationsURL             string
+	MembersURL             string
+	NationsSource          Source
+	MembersSource          Source
+	SeedAllNationsURL      string
+	SeedWANationsURL       string
+	SeedAllNationsSource   Source
+	SeedWANationsSource    Source
+	MinSeedAllNationsBytes int
+	MinSeedWANationsBytes  int
+	UserAgent              string
+	MinNations             int
+	MinWAMembers           int
+	ArchiveQuality         int
 }
 
 // Paths lists the files the aggregator reads and writes.
@@ -233,12 +247,16 @@ func DefaultConfig() Config {
 			ContinueOnSheetError: true,
 		},
 		NationStates: NationStatesConfig{
-			NationsURL:     "https://www.nationstates.net/cgi-bin/api.cgi?q=nations",
-			MembersURL:     "https://www.nationstates.net/cgi-bin/api.cgi?wa=1&q=members",
-			UserAgent:      DefaultUserAgent,
-			MinNations:     250000,
-			MinWAMembers:   5000,
-			ArchiveQuality: 4,
+			NationsURL:             "https://www.nationstates.net/cgi-bin/api.cgi?q=nations",
+			MembersURL:             "https://www.nationstates.net/cgi-bin/api.cgi?wa=1&q=members",
+			SeedAllNationsURL:      DefaultSeedAllNationsURL,
+			SeedWANationsURL:       DefaultSeedWANationsURL,
+			MinSeedAllNationsBytes: 10 * 1024 * 1024,
+			MinSeedWANationsBytes:  100 * 1024,
+			UserAgent:              DefaultUserAgent,
+			MinNations:             250000,
+			MinWAMembers:           5000,
+			ArchiveQuality:         4,
 		},
 	}
 }

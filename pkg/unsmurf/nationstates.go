@@ -17,11 +17,108 @@ import (
 
 // NationStatesReport summarises one NationStates update.
 type NationStatesReport struct {
-	Current   int
-	WA        int
-	All       int
-	WAUpdated bool
-	Duration  time.Duration
+	Current       int
+	WA            int
+	All           int
+	WAUpdated     bool
+	ArchiveSeeded bool
+	Duration      time.Duration
+}
+
+// SeedArchive downloads the initial historical allNations archive (and
+// currentWANations if missing) when Paths.AllNations does not exist or is
+// empty. It returns true if seeding ran and wrote the archive.
+func (c *Config) SeedArchive(ctx context.Context) (bool, error) {
+	paths := c.Paths
+	info, err := os.Stat(paths.AllNations)
+	if err == nil && info.Size() > 0 {
+		return false, nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+
+	config := c.NationStates
+	if config.SeedAllNationsSource == nil && config.SeedAllNationsURL == "" {
+		return false, nil
+	}
+
+	logger := c.logger()
+	httpClient := c.httpClient()
+
+	logger.Info("seeding historical nations archive", "path", paths.AllNations)
+	archiveRaw, err := fetchSeedSource(ctx, httpClient, config.SeedAllNationsSource, config.SeedAllNationsURL)
+	if err != nil {
+		return false, fmt.Errorf("fetch allNations seed: %w", err)
+	}
+	if config.MinSeedAllNationsBytes > 0 && len(archiveRaw) < config.MinSeedAllNationsBytes {
+		return false, fmt.Errorf(
+			"seeded allNations archive looks truncated (%d bytes < %d); refusing to write",
+			len(archiveRaw), config.MinSeedAllNationsBytes,
+		)
+	}
+
+	decompressed, err := io.ReadAll(brotli.NewReader(bytes.NewReader(archiveRaw)))
+	if err != nil {
+		return false, fmt.Errorf("seeded allNations archive is corrupt: %w", err)
+	}
+	if len(splitNonEmptyLines(string(decompressed))) == 0 {
+		return false, errors.New("seeded allNations archive contains no nations")
+	}
+
+	var (
+		waRaw   []byte
+		writeWA bool
+	)
+	waInfo, waErr := os.Stat(paths.WANations)
+	if waErr != nil && !errors.Is(waErr, os.ErrNotExist) {
+		return false, waErr
+	}
+	needWA := errors.Is(waErr, os.ErrNotExist) || waInfo.Size() == 0
+	if needWA && (config.SeedWANationsSource != nil || config.SeedWANationsURL != "") {
+		waRaw, err = fetchSeedSource(ctx, httpClient, config.SeedWANationsSource, config.SeedWANationsURL)
+		if err != nil {
+			return false, fmt.Errorf("fetch currentWANations seed: %w", err)
+		}
+		if config.MinSeedWANationsBytes > 0 && len(waRaw) < config.MinSeedWANationsBytes {
+			return false, fmt.Errorf(
+				"seeded currentWANations looks truncated (%d bytes < %d); refusing to write",
+				len(waRaw), config.MinSeedWANationsBytes,
+			)
+		}
+		writeWA = true
+	}
+
+	if err := writeFile(paths.AllNations, archiveRaw); err != nil {
+		return false, err
+	}
+	if writeWA {
+		if err := writeFile(paths.WANations, waRaw); err != nil {
+			return false, err
+		}
+		logger.Info("seeded initial archives",
+			"all_nations_path", paths.AllNations,
+			"all_nations_bytes", len(archiveRaw),
+			"wa_nations_path", paths.WANations,
+			"wa_nations_bytes", len(waRaw),
+		)
+	} else {
+		logger.Info("seeded historical archive",
+			"all_nations_path", paths.AllNations,
+			"all_nations_bytes", len(archiveRaw),
+		)
+	}
+	return true, nil
+}
+
+func fetchSeedSource(ctx context.Context, httpClient *HTTPClient, source Source, fallbackURL string) ([]byte, error) {
+	if source != nil {
+		if urlSource, ok := source.(URLSource); ok {
+			return httpClient.Fetch(ctx, string(urlSource))
+		}
+		return source.Fetch(ctx)
+	}
+	return httpClient.Fetch(ctx, fallbackURL)
 }
 
 // UpdateNationStates fetches the current nation list and WA membership list,
@@ -59,6 +156,11 @@ func (c *Config) UpdateNationStates(ctx context.Context) (*NationStatesReport, e
 	}
 
 	httpClient := c.httpClient()
+
+	seeded, err := c.SeedArchive(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("seed nations archive: %w", err)
+	}
 
 	logger.Info("fetching NationStates nations", "url", config.NationsURL)
 	raw, err := fetchNationStatesSource(ctx, httpClient, config.NationsSource, config.NationsURL, config.UserAgent)
@@ -128,8 +230,9 @@ func (c *Config) UpdateNationStates(ctx context.Context) (*NationStatesReport, e
 	logger.Info("wrote nations archive", "nations", len(allNations), "path", paths.AllNations, "bytes", len(compressed))
 
 	report := &NationStatesReport{
-		Current: len(current),
-		All:     len(allNations),
+		Current:       len(current),
+		All:           len(allNations),
+		ArchiveSeeded: seeded,
 	}
 
 	waNations, waErr := c.updateWANations(ctx, httpClient, config, paths, logger)
@@ -146,6 +249,7 @@ func (c *Config) UpdateNationStates(ctx context.Context) (*NationStatesReport, e
 		"wa", report.WA,
 		"all", report.All,
 		"wa_updated", report.WAUpdated,
+		"archive_seeded", report.ArchiveSeeded,
 		"duration_s", fmt.Sprintf("%.1f", report.Duration.Seconds()),
 	)
 	return report, nil

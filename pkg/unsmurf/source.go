@@ -26,6 +26,8 @@ import (
 // DefaultUserAgent is sent to NationStates and Google Sheets by default.
 const DefaultUserAgent = "script=ns-unsmurf-github by=rotenaple"
 
+const rateLimitPadding = 250 * time.Millisecond
+
 // Source provides the raw bytes for one sheet or API response.
 //
 // Sources are deliberately small so new data feeds can be added without
@@ -79,7 +81,7 @@ type HTTPClient struct {
 	MaxRetries    int           // retries after the initial attempt; 0 disables retries (NewHTTPClient defaults to 4)
 	BaseDelay     time.Duration // initial exponential backoff delay
 	MaxDelay      time.Duration // cap for exponential backoff (default 8s)
-	MaxRetryAfter time.Duration // safety cap for server-specified Retry-After / RateLimit-Reset (default 2m)
+	MaxRetryAfter time.Duration // max wait allowed for server-specified Retry-After / RateLimit-Reset before failing fast (default 2m)
 	Logger        *slog.Logger
 
 	rateMu      sync.Mutex
@@ -140,6 +142,7 @@ func (c *HTTPClient) fetchWithUserAgent(ctx context.Context, rawURL, userAgentOv
 		userAgent = DefaultUserAgent
 	}
 
+	var totalHeaderWait time.Duration
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -152,8 +155,8 @@ func (c *HTTPClient) fetchWithUserAgent(ctx context.Context, rawURL, userAgentOv
 		req.Header.Set("User-Agent", userAgent)
 		req.Header.Set("Accept", "*/*")
 
-		if !c.waitHostRateLimit(ctx, req.URL.Host) {
-			return nil, ctx.Err()
+		if err := c.waitHostRateLimit(ctx, req.URL.Host, rawURL); err != nil {
+			return nil, err
 		}
 
 		res, err := client.Do(req)
@@ -177,19 +180,36 @@ func (c *HTTPClient) fetchWithUserAgent(ctx context.Context, rawURL, userAgentOv
 				return nil, ctx.Err()
 			}
 
-			if attempt < maxRetries && (status == http.StatusTooManyRequests || status >= http.StatusInternalServerError || readErr != nil) {
-				delay := c.retryDelay(res, attempt)
-				c.logger().Warn("retrying request",
-					"url", rawURL,
-					"status", status,
-					"attempt", attempt+1,
-					"delay", delay,
-					"error", err,
-				)
-				if !sleepContext(ctx, delay) {
-					return nil, ctx.Err()
+			if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+				if headerDelay, hasHeader := parseRetryHeaders(res, "Retry-After", "X-Retry-After", "RateLimit-Reset", "X-RateLimit-Reset"); hasHeader && headerDelay > 0 {
+					c.setHostNextAllowed(req.URL.Host, headerDelay)
 				}
-				continue
+			}
+
+			if status == http.StatusTooManyRequests || status >= http.StatusInternalServerError || readErr != nil {
+				delay, rawDelay, fromHeader := c.retryDelay(res, attempt)
+				if fromHeader {
+					maxWait := c.maxRetryAfterDelay()
+					if rawDelay > maxWait || totalHeaderWait+rawDelay > maxWait {
+						return nil, fmt.Errorf("%w (rate limit wait %s exceeds max %s)", err, rawDelay, maxWait)
+					}
+				}
+				if attempt < maxRetries {
+					c.logger().Warn("retrying request",
+						"url", rawURL,
+						"status", status,
+						"attempt", attempt+1,
+						"delay", delay,
+						"error", err,
+					)
+					if !sleepContext(ctx, delay) {
+						return nil, ctx.Err()
+					}
+					if fromHeader {
+						totalHeaderWait += rawDelay
+					}
+					continue
+				}
 			}
 
 			return nil, err
@@ -200,7 +220,7 @@ func (c *HTTPClient) fetchWithUserAgent(ctx context.Context, rawURL, userAgentOv
 		}
 
 		if attempt < maxRetries {
-			delay := c.retryDelay(nil, attempt)
+			delay, _, _ := c.retryDelay(nil, attempt)
 			c.logger().Warn("retrying request",
 				"url", rawURL,
 				"attempt", attempt+1,
@@ -227,9 +247,9 @@ func (c *HTTPClient) maxRetryAfterDelay() time.Duration {
 	return 2 * time.Minute
 }
 
-func (c *HTTPClient) waitHostRateLimit(ctx context.Context, host string) bool {
+func (c *HTTPClient) waitHostRateLimit(ctx context.Context, host, rawURL string) error {
 	if host == "" {
-		return true
+		return nil
 	}
 	c.rateMu.Lock()
 	until := c.nextAllowed[host]
@@ -237,31 +257,23 @@ func (c *HTTPClient) waitHostRateLimit(ctx context.Context, host string) bool {
 
 	delay := time.Until(until)
 	if delay <= 0 {
-		return true
+		return nil
 	}
-	return sleepContext(ctx, delay)
+	maxWait := c.maxRetryAfterDelay()
+	if delay > maxWait+rateLimitPadding {
+		return fmt.Errorf("%s: rate limit wait %s exceeds max %s", rawURL, delay.Round(time.Second), maxWait)
+	}
+	if !sleepContext(ctx, delay) {
+		return ctx.Err()
+	}
+	return nil
 }
 
-func (c *HTTPClient) recordHostRateLimit(host string, res *http.Response) {
-	if host == "" || res == nil {
+func (c *HTTPClient) setHostNextAllowed(host string, rawDelay time.Duration) {
+	if host == "" || rawDelay <= 0 {
 		return
 	}
-	remaining := strings.TrimSpace(res.Header.Get("RateLimit-Remaining"))
-	if remaining == "" {
-		remaining = strings.TrimSpace(res.Header.Get("X-RateLimit-Remaining"))
-	}
-	if remaining != "0" {
-		return
-	}
-
-	delay, ok := parseRetryHeaders(res, "RateLimit-Reset", "X-RateLimit-Reset", "Retry-After", "X-Retry-After")
-	if !ok || delay <= 0 {
-		return
-	}
-	if capDelay := c.maxRetryAfterDelay(); delay > capDelay {
-		delay = capDelay
-	}
-	until := time.Now().Add(delay + 250*time.Millisecond)
+	until := time.Now().Add(rawDelay + rateLimitPadding)
 
 	c.rateMu.Lock()
 	if c.nextAllowed == nil {
@@ -273,38 +285,70 @@ func (c *HTTPClient) recordHostRateLimit(host string, res *http.Response) {
 	c.rateMu.Unlock()
 }
 
+func (c *HTTPClient) recordHostRateLimit(host string, res *http.Response) {
+	if host == "" || res == nil {
+		return
+	}
+	remainingStr := strings.TrimSpace(res.Header.Get("RateLimit-Remaining"))
+	if remainingStr == "" {
+		remainingStr = strings.TrimSpace(res.Header.Get("X-RateLimit-Remaining"))
+	}
+	if remainingStr == "" {
+		return
+	}
+	remaining, err := strconv.Atoi(remainingStr)
+	if err != nil || remaining > 0 {
+		return
+	}
+
+	delay, ok := parseRetryHeaders(res, "RateLimit-Reset", "X-RateLimit-Reset", "Retry-After", "X-Retry-After")
+	if !ok || delay <= 0 {
+		return
+	}
+	c.setHostNextAllowed(host, delay)
+}
+
 func parseRetryHeaders(res *http.Response, headers ...string) (time.Duration, bool) {
 	if res == nil {
 		return 0, false
 	}
+	var (
+		maxDelay time.Duration
+		found    bool
+	)
 	for _, header := range headers {
-		value := strings.TrimSpace(res.Header.Get(header))
-		if value == "" {
-			continue
-		}
-		if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
-			return time.Duration(seconds) * time.Second, true
-		}
-		if when, err := http.ParseTime(value); err == nil {
-			delay := time.Until(when)
-			if delay < 0 {
-				delay = 0
+		for _, raw := range res.Header.Values(header) {
+			value := strings.TrimSpace(raw)
+			if value == "" {
+				continue
 			}
-			return delay, true
+			var delay time.Duration
+			if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
+				delay = time.Duration(seconds) * time.Second
+			} else if when, err := http.ParseTime(value); err == nil {
+				delay = time.Until(when)
+				if delay < 0 {
+					delay = 0
+				}
+			} else {
+				continue
+			}
+			if !found || delay > maxDelay {
+				maxDelay = delay
+				found = true
+			}
 		}
 	}
-	return 0, false
+	return maxDelay, found
 }
 
-func (c *HTTPClient) retryDelay(res *http.Response, attempt int) time.Duration {
-	if delay, ok := parseRetryHeaders(res, "Retry-After", "X-Retry-After", "RateLimit-Reset", "X-RateLimit-Reset"); ok {
-		if capDelay := c.maxRetryAfterDelay(); delay > capDelay {
-			delay = capDelay
-		}
+func (c *HTTPClient) retryDelay(res *http.Response, attempt int) (delay, rawDelay time.Duration, fromHeader bool) {
+	if raw, ok := parseRetryHeaders(res, "Retry-After", "X-Retry-After", "RateLimit-Reset", "X-RateLimit-Reset"); ok {
+		delay = raw
 		if delay > 0 {
-			delay += 250 * time.Millisecond
+			delay += rateLimitPadding
 		}
-		return delay
+		return delay, raw, true
 	}
 
 	base := c.BaseDelay
@@ -320,14 +364,14 @@ func (c *HTTPClient) retryDelay(res *http.Response, attempt int) time.Duration {
 	if shift > 30 {
 		shift = 30
 	}
-	delay := base << shift
+	delay = base << shift
 	if delay <= 0 || delay > maximum {
 		delay = maximum
 	}
 	if delay > 0 {
-		delay += 250 * time.Millisecond
+		delay += rateLimitPadding
 	}
-	return delay
+	return delay, delay, false
 }
 
 func sleepContext(ctx context.Context, delay time.Duration) bool {
