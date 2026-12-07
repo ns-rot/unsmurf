@@ -90,6 +90,10 @@
     @apply bg-black border border-gray-700 !important;
   }
 
+  .midnight .nation-mobile-card {
+    @apply bg-black border border-gray-700 !important;
+  }
+
   .midnight .trade-plot-tooltip {
     @apply bg-black border-gray-800 !important;
   }

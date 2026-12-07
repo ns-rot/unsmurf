@@ -1,6 +1,7 @@
 <script>
   import { fly } from "svelte/transition";
-  import { canonicalizeName, uncanonicalizeName } from "./settingsUtils.js";
+  import { canonicalizeName, uncanonicalizeName, formatLargeNumber } from "./settingsUtils.js";
+  import { RANGE_STEPS, isRangePresetEnabled } from "./tradePlotUtils.js";
   import {
     isNationCurrent,
     findPuppetmaster,
@@ -21,6 +22,28 @@
   export let onSelect = null;
   export let onReport = null;
   export let hasRecords = true;
+  export let minTs = null;
+  export let maxTs = null;
+  export let rangePreset = "all";
+  export let customZoom = null;
+  export let isFiltered = false;
+  export let visibleCount = 0;
+  export let totalCount = 0;
+  export let filterTitle = "";
+  export let onSelectRange = null;
+  export let canStepOlder = false;
+  export let canStepNewer = false;
+  export let onStepWindow = null;
+
+  $: showStepControls = Boolean(isFiltered && onStepWindow && (canStepOlder || canStepNewer));
+
+  $: ratioTooltip = isFiltered
+    ? `${visibleCount.toLocaleString()} of ${totalCount.toLocaleString()} records`
+    : "";
+  $: fullCacheTime = cacheTime ? new Date(cacheTime).toLocaleString() : "";
+  $: shortCacheTime = cacheTime
+    ? new Date(cacheTime).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    : "";
 
   $: dataReady = $settingsStore.dataFetched;
   $: canonicalizedName = canonicalizeName(nationId);
@@ -64,10 +87,10 @@
 
   function openLinksPopup(e) {
     const rect = e.currentTarget.getBoundingClientRect();
-    const popupWidth = 256;
+    const popupWidth = masterLinks.length > 0 ? 256 : 128;
     let x = rect.left;
     if (x + popupWidth > window.innerWidth - 8) {
-      x = window.innerWidth - popupWidth - 8;
+      x = Math.max(8, window.innerWidth - popupWidth - 8);
     }
     linksPopupX = x;
     linksPopupY = rect.bottom;
@@ -107,120 +130,434 @@
     : [];
 </script>
 
-<div
-  class="transition-all duration-300 ease-out"
-  class:p-4={preview}
-  class:pb-4={!preview}
-  class:border-b={cacheTime}
-  class:border-gray-200={cacheTime}
-  class:dark:border-gray-700={cacheTime}
-  class:mb-6={cacheTime}
->
-  <div class="font-bold leading-tight transition-all duration-300 ease-out" class:text-2xl={!preview} class:text-lg={preview}>
-    {#if !preview}
-      <a href="https://www.nationstates.net/nation={canonicalizedName}" target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name={uncanonicalizeName(canonicalizedName)} class="no-underline hover:underline text-inherit">
-        {#if isCTE}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
-        {uncanonicalizeName(canonicalizedName)}
-      </a>
-    {:else}
-      {#if isCTE}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
-      {uncanonicalizeName(canonicalizedName)}
-    {/if}
-    {#if !isPuppet}
+{#if preview}
+  <div class="px-3.5 py-3 transition-all duration-300 ease-out">
+    <div class="flex items-start justify-between gap-3">
+      <div class="min-w-0">
+        <div class="text-xl font-bold leading-snug break-words">
+          {#if isCTE}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
+          {uncanonicalizeName(canonicalizedName)}
+        </div>
+
+        {#if isPuppet}
+          <div class="text-sm text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">
+            Puppet of
+            {#if isMasterCte}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
+            <strong class="text-gray-900 dark:text-gray-100">{uncanonicalizeName(canonicalizedMasterName)}</strong>
+          </div>
+        {/if}
+      </div>
+
       <button
         on:click={openLinksPopup}
         aria-label="Nation links"
-        class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider ml-2 align-middle"
+        class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider mt-0.5"
       >
         ...
       </button>
+    </div>
+
+    {#if puppetTally > 0}
+      <div class="mt-2.5 pt-2.5 border-t border-gray-100 dark:border-gray-700/80 midnight:!border-gray-800 flex items-center justify-between gap-3">
+        <span class="text-sm text-gray-600 dark:text-gray-400 tabular-nums min-w-0">
+          {puppetTally !== activePuppetTally
+            ? `${activePuppetTally} active · ${puppetTally} puppets`
+            : `${puppetTally} known puppets`}
+        </span>
+        <button
+          on:click={togglePopup}
+          aria-label="View puppets"
+          class="text-xs font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
+        >
+          View All
+        </button>
+      </div>
+    {/if}
+
+    {#if matchingNations.length > 0}
+      <div class="mt-2.5 pt-2.5 border-t border-gray-100 dark:border-gray-700/80 midnight:!border-gray-800">
+        <div class="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">Matching:</div>
+        <div class="flex flex-wrap gap-1.5">
+          {#each matchingNations as name}
+            <button
+              on:click={() => onSelect?.(name)}
+              class="text-xs px-2.5 py-1 rounded-full bg-gray-100 dark:bg-gray-700 midnight:!bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 midnight:hover:!bg-gray-800 transition"
+            >
+              {uncanonicalizeName(name)}
+            </button>
+          {/each}
+        </div>
+      </div>
     {/if}
   </div>
-  {#if isPuppet || puppetTally > 0 || cacheTime}
-  <div class="flex flex-col gap-1 mt-1.5">
-    <div class="text-gray-500 dark:text-gray-400 transition-all duration-300 ease-out" class:text-base={!preview} class:text-sm={preview}>
-      {#if isPuppet}
-        Puppet of
-        {#if !preview}
-          <a href="https://www.nationstates.net/nation={canonicalizedMasterName}" target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name={uncanonicalizeName(canonicalizedMasterName)} class="text-gray-900 dark:text-gray-100 font-bold no-underline hover:underline">
-            {#if isMasterCte}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
-            {uncanonicalizeName(canonicalizedMasterName)}
-          </a>
-        {:else}
-          {#if isMasterCte}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
-          <strong class="text-gray-900 dark:text-gray-100">{uncanonicalizeName(canonicalizedMasterName)}</strong>
-        {/if}
-        <button
-          on:click={openLinksPopup}
-          aria-label="Nation links"
-          class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider ml-2 align-middle"
-        >
-          ...
-        </button>
-      {/if}
-    </div>
-    <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2">
-      <div class="flex items-center gap-3">
-        {#if puppetTally > 0}
-          <span class="text-gray-500 dark:text-gray-400 transition-all duration-300 ease-out" class:text-base={!preview} class:text-sm={preview}>
-            {puppetTally !== activePuppetTally
-              ? `${activePuppetTally} active, ${puppetTally} known puppets`
-              : `${puppetTally} known puppets`}
-          </span>
+{:else}
+  <div
+    class="transition-all duration-300 ease-out"
+    class:sm:pb-4={cacheTime}
+    class:sm:border-b={cacheTime}
+    class:sm:border-gray-200={cacheTime}
+    class:sm:dark:border-gray-700={cacheTime}
+    class:sm:mb-6={cacheTime}
+  >
+    <!-- Mobile Layout (< sm) -->
+    <div class="sm:hidden">
+      <div class="nation-mobile-card bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200/80 dark:border-gray-700/70 px-3.5 py-3">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <a
+              href="https://www.nationstates.net/nation={canonicalizedName}"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-nation="true"
+              data-nation-name={uncanonicalizeName(canonicalizedName)}
+              class="text-xl font-bold leading-snug break-words no-underline hover:underline text-inherit block"
+            >
+              {#if isCTE}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
+              {uncanonicalizeName(canonicalizedName)}
+            </a>
+
+            {#if isPuppet}
+              <div class="text-sm text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">
+                Puppet of
+                <a
+                  href="https://www.nationstates.net/nation={canonicalizedMasterName}"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-nation="true"
+                  data-nation-name={uncanonicalizeName(canonicalizedMasterName)}
+                  class="text-gray-900 dark:text-gray-100 font-bold no-underline hover:underline"
+                >
+                  {#if isMasterCte}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
+                  {uncanonicalizeName(canonicalizedMasterName)}
+                </a>
+              </div>
+            {/if}
+          </div>
+
           <button
-            on:click={togglePopup}
-            aria-label="View puppets"
-            class="text-sm font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
+            on:click={openLinksPopup}
+            aria-label="Nation links"
+            class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider mt-0.5"
           >
-            View All
+            ...
           </button>
-        {:else if dataReady && cacheTime && !preview && !isPuppet && hasRecords}
-          <span class="text-sm text-gray-500 dark:text-gray-400">No known puppet connections.</span>
-          <button
-            on:click={() => onReport?.()}
-            class="text-sm font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition focus:outline-none"
-          >
-            Flag for review
-          </button>
+        </div>
+
+        {#if puppetTally > 0 || (dataReady && cacheTime && !isPuppet && hasRecords)}
+          <div class="mt-2.5 pt-2.5 border-t border-gray-100 dark:border-gray-700/80 midnight:!border-gray-800 flex items-center justify-between gap-3">
+            {#if puppetTally > 0}
+              <span class="text-sm text-gray-600 dark:text-gray-400 tabular-nums min-w-0">
+                {puppetTally !== activePuppetTally
+                  ? `${activePuppetTally} active · ${puppetTally} puppets`
+                  : `${puppetTally} known puppets`}
+              </span>
+              <button
+                on:click={togglePopup}
+                aria-label="View puppets"
+                class="text-xs font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
+              >
+                View All
+              </button>
+            {:else}
+              <span class="text-xs text-gray-500 dark:text-gray-400 min-w-0">No known puppet connections.</span>
+              <button
+                on:click={() => onReport?.()}
+                class="text-xs font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
+              >
+                Flag for review
+              </button>
+            {/if}
+          </div>
         {/if}
       </div>
-      {#if cacheTime}
-        <div
-          class="text-sm text-gray-500 dark:text-gray-400 whitespace-nowrap"
-          in:fly={{ x: 10, duration: 300, delay: 100 }}
-        >
-          Cached {new Date(cacheTime).toLocaleString()}
-          {#if onRefresh}
-            <button
-              on:click={onRefresh}
-              class="text-gray-600 dark:text-gray-400 hover:underline ml-1"
-            >
-              Refresh
-            </button>
-{/if}
 
+      {#if cacheTime && hasRecords && onSelectRange}
+        <div class="mt-3">
+          <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-full">
+            {#if customZoom}
+              <button
+                type="button"
+                class="shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow"
+              >
+                Custom
+              </button>
+              <span
+                class="w-px h-4 bg-gray-300 dark:bg-gray-600 mx-0.5 shrink-0"
+                aria-hidden="true"
+              ></span>
+            {/if}
+            {#each RANGE_STEPS as step}
+              {@const enabled = isRangePresetEnabled(step.id, minTs, maxTs)}
+              {@const active = !customZoom && rangePreset === step.id}
+              <button
+                type="button"
+                disabled={!enabled}
+                on:click={() => onSelectRange(step.id)}
+                class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase text-center transition-all {active
+                  ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
+                  : enabled
+                    ? 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
+                    : 'text-gray-400 dark:text-gray-600 opacity-35 cursor-not-allowed'}"
+              >
+                {step.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
+      {#if cacheTime}
+        <div class="mt-2 px-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+          {#if hasRecords && isFiltered}
+            <div class="flex items-center gap-1.5 min-w-0">
+              {#if showStepControls}
+                <button
+                  type="button"
+                  disabled={!canStepOlder}
+                  on:click={() => onStepWindow(-1)}
+                  aria-label="Older period"
+                  title={canStepOlder ? "Older period" : "At oldest trades"}
+                  class="w-7 h-7 inline-flex items-center justify-center rounded-full border transition shrink-0 focus:outline-none {canStepOlder
+                    ? 'border-gray-300 dark:border-gray-600 midnight:!border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 midnight:hover:!bg-gray-900 hover:text-gray-900 dark:hover:text-white'
+                    : 'border-gray-200 dark:border-gray-700/70 midnight:!border-gray-800 text-gray-300 dark:text-gray-600 opacity-45 cursor-not-allowed'}"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5" aria-hidden="true">
+                    <path d="M15 18l-6-6 6-6" />
+                  </svg>
+                </button>
+              {/if}
+
+              {#if filterTitle}
+                <span class="whitespace-nowrap">{filterTitle}</span>
+              {/if}
+
+              {#if showStepControls}
+                <button
+                  type="button"
+                  disabled={!canStepNewer}
+                  on:click={() => onStepWindow(1)}
+                  aria-label="Newer period"
+                  title={canStepNewer ? "Newer period" : "At latest trades"}
+                  class="w-7 h-7 inline-flex items-center justify-center rounded-full border transition shrink-0 focus:outline-none {canStepNewer
+                    ? 'border-gray-300 dark:border-gray-600 midnight:!border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 midnight:hover:!bg-gray-900 hover:text-gray-900 dark:hover:text-white'
+                    : 'border-gray-200 dark:border-gray-700/70 midnight:!border-gray-800 text-gray-300 dark:text-gray-600 opacity-45 cursor-not-allowed'}"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5" aria-hidden="true">
+                    <path d="M9 18l6-6-6-6" />
+                  </svg>
+                </button>
+              {/if}
+            </div>
+          {/if}
+
+          <div class="ml-auto shrink-0 flex items-center gap-1.5">
+            {#if hasRecords && isFiltered}
+              <span class="whitespace-nowrap" title={ratioTooltip || undefined}>
+                {formatLargeNumber(visibleCount)} / {formatLargeNumber(totalCount)}
+              </span>
+              <span class="text-gray-300 dark:text-gray-600 select-none" aria-hidden="true">·</span>
+            {/if}
+
+            {#if onRefresh}
+              <button
+                type="button"
+                on:click={onRefresh}
+                aria-label="Refresh cached data"
+                title={`Cached ${fullCacheTime} — Refresh`}
+                class="inline-flex items-center gap-1 hover:text-gray-800 dark:hover:text-gray-200 transition focus:outline-none whitespace-nowrap"
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="w-3.5 h-3.5"
+                  aria-hidden="true"
+                >
+                  <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+                  <path d="M21 3v5h-5" />
+                </svg>
+                <span>{shortCacheTime}</span>
+              </button>
+            {:else}
+              <span title={`Cached ${fullCacheTime}`}>{shortCacheTime}</span>
+            {/if}
+          </div>
+        </div>
+      {/if}
+    </div>
+
+    <!-- Desktop Layout (sm and above) -->
+    <div class="hidden sm:flex sm:justify-between gap-4">
+      <div class="min-w-0 flex flex-col">
+        <div class="min-w-0 font-bold text-2xl leading-tight break-words transition-all duration-300 ease-out">
+          <a href="https://www.nationstates.net/nation={canonicalizedName}" target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name={uncanonicalizeName(canonicalizedName)} class="no-underline hover:underline text-inherit">
+            {#if isCTE}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
+            {uncanonicalizeName(canonicalizedName)}
+          </a>
+          {#if !isPuppet}
+            <button
+              on:click={openLinksPopup}
+              aria-label="Nation links"
+              class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider ml-2 align-middle"
+            >
+              ...
+            </button>
+          {/if}
+        </div>
+
+        {#if isPuppet || puppetTally > 0 || (dataReady && cacheTime && !isPuppet && hasRecords)}
+          <div class="flex flex-col gap-1.5 mt-1.5">
+            {#if isPuppet}
+              <div class="text-base text-gray-500 dark:text-gray-400 transition-all duration-300 ease-out">
+                Puppet of
+                <a href="https://www.nationstates.net/nation={canonicalizedMasterName}" target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name={uncanonicalizeName(canonicalizedMasterName)} class="text-gray-900 dark:text-gray-100 font-bold no-underline hover:underline">
+                  {#if isMasterCte}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
+                  {uncanonicalizeName(canonicalizedMasterName)}
+                </a>
+                <button
+                  on:click={openLinksPopup}
+                  aria-label="Nation links"
+                  class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider ml-2 align-middle"
+                >
+                  ...
+                </button>
+              </div>
+            {/if}
+
+            {#if puppetTally > 0 || (dataReady && cacheTime && !isPuppet && hasRecords)}
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                {#if puppetTally > 0}
+                  <span class="text-base text-gray-500 dark:text-gray-400 transition-all duration-300 ease-out">
+                    {puppetTally !== activePuppetTally
+                      ? `${activePuppetTally} active, ${puppetTally} known puppets`
+                      : `${puppetTally} known puppets`}
+                  </span>
+                  <button
+                    on:click={togglePopup}
+                    aria-label="View puppets"
+                    class="text-sm font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
+                  >
+                    View All
+                  </button>
+                {:else}
+                  <span class="text-sm text-gray-500 dark:text-gray-400">No known puppet connections.</span>
+                  <button
+                    on:click={() => onReport?.()}
+                    class="text-sm font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition focus:outline-none"
+                  >
+                    Flag for review
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      {#if cacheTime}
+        <div class="flex flex-col items-end justify-between gap-2 min-w-0 max-w-full">
+          {#if hasRecords && onSelectRange}
+            <div class="flex flex-wrap items-center justify-end gap-x-2.5 gap-y-1 min-w-0 max-w-full">
+              {#if isFiltered}
+                <div class="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 min-w-0 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+                  {#if showStepControls}
+                    <button
+                      type="button"
+                      disabled={!canStepOlder}
+                      on:click={() => onStepWindow(-1)}
+                      aria-label="Older period"
+                      title={canStepOlder ? "Older period" : "At oldest trades"}
+                      class="w-6 h-6 inline-flex items-center justify-center rounded-full border transition shrink-0 focus:outline-none {canStepOlder
+                        ? 'border-gray-300 dark:border-gray-600 midnight:!border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 midnight:hover:!bg-gray-900 hover:text-gray-900 dark:hover:text-white'
+                        : 'border-gray-200 dark:border-gray-700/70 midnight:!border-gray-800 text-gray-300 dark:text-gray-600 opacity-45 cursor-not-allowed'}"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3" aria-hidden="true">
+                        <path d="M15 18l-6-6 6-6" />
+                      </svg>
+                    </button>
+                  {/if}
+                  {#if filterTitle}
+                    <span class="whitespace-nowrap">{filterTitle}</span>
+                  {/if}
+                  {#if showStepControls}
+                    <button
+                      type="button"
+                      disabled={!canStepNewer}
+                      on:click={() => onStepWindow(1)}
+                      aria-label="Newer period"
+                      title={canStepNewer ? "Newer period" : "At latest trades"}
+                      class="w-6 h-6 inline-flex items-center justify-center rounded-full border transition shrink-0 focus:outline-none {canStepNewer
+                        ? 'border-gray-300 dark:border-gray-600 midnight:!border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 midnight:hover:!bg-gray-900 hover:text-gray-900 dark:hover:text-white'
+                        : 'border-gray-200 dark:border-gray-700/70 midnight:!border-gray-800 text-gray-300 dark:text-gray-600 opacity-45 cursor-not-allowed'}"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3" aria-hidden="true">
+                        <path d="M9 18l6-6-6-6" />
+                      </svg>
+                    </button>
+                  {/if}
+                  {#if filterTitle}
+                    <span class="text-gray-300 dark:text-gray-600 select-none" aria-hidden="true">·</span>
+                  {/if}
+                  <span class="whitespace-nowrap" title={ratioTooltip || undefined}>{formatLargeNumber(visibleCount)} / {formatLargeNumber(totalCount)}</span>
+                </div>
+              {/if}
+
+              <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-fit max-w-full">
+                {#if customZoom}
+                  <button
+                    type="button"
+                    class="px-3 py-1 rounded-full text-[11px] font-bold uppercase transition-all bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow"
+                  >
+                    Custom
+                  </button>
+                  <span
+                    class="w-px h-3.5 bg-gray-300 dark:bg-gray-600 mx-0.5 shrink-0"
+                    aria-hidden="true"
+                  ></span>
+                {/if}
+                {#each RANGE_STEPS as step}
+                  {@const enabled = isRangePresetEnabled(step.id, minTs, maxTs)}
+                  {@const active = !customZoom && rangePreset === step.id}
+                  <button
+                    type="button"
+                    disabled={!enabled}
+                    on:click={() => onSelectRange(step.id)}
+                    class="px-3 py-1 rounded-full text-[11px] font-bold uppercase transition-all {active
+                      ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
+                      : enabled
+                        ? 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
+                        : 'text-gray-400 dark:text-gray-600 opacity-35 cursor-not-allowed'}"
+                  >
+                    {step.label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          <div
+            class="text-sm text-gray-500 dark:text-gray-400 mt-auto text-right"
+            in:fly={{ x: 10, duration: 300, delay: 100 }}
+          >
+            Cached {fullCacheTime}
+            {#if onRefresh}
+              <button
+                on:click={onRefresh}
+                class="text-gray-600 dark:text-gray-400 hover:underline ml-1"
+              >
+                Refresh
+              </button>
+            {/if}
+          </div>
         </div>
       {/if}
     </div>
   </div>
-  {/if}
-
-  {#if preview && matchingNations.length > 0}
-    <div class="mt-2.5 pt-2.5 border-t border-gray-200 dark:border-gray-600">
-      <div class="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1.5">Matching:</div>
-      <div class="flex flex-wrap gap-1.5">
-        {#each matchingNations as name}
-          <button
-            on:click={() => onSelect?.(name)}
-            class="text-xs px-2.5 py-1 rounded-full bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 transition"
-          >
-            {uncanonicalizeName(name)}
-          </button>
-        {/each}
-      </div>
-    </div>
-  {/if}
-</div>
+{/if}
 
 {#if isPopupVisible && puppetTally > 0}
   <PuppetPopup
