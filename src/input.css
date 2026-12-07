@@ -82,6 +82,18 @@
     @apply bg-black border border-gray-700 !important;
   }
 
+  .midnight .trade-plot-header {
+    @apply bg-gray-800 border-none !important;
+  }
+
+  .midnight .trade-plot-card {
+    @apply bg-black border border-gray-700 !important;
+  }
+
+  .midnight .trade-plot-tooltip {
+    @apply bg-black border-gray-800 !important;
+  }
+
   .midnight .table-spacer-row {
     @apply h-2 !important;
   }

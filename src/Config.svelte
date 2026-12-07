@@ -232,6 +232,29 @@
             <p
               class="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 ml-1"
             >
+              Default graph scale
+            </p>
+            <div
+              class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-full"
+            >
+              {#each ["log", "linear"] as option}
+                <button
+                  on:click={() =>
+                    settingsStore.update((s) => ({ ...s, plotScale: option }))}
+                  class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all {$settingsStore.plotScale ===
+                  option
+                    ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
+                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}"
+                >
+                  {option === "log" ? "Logarithmic" : "Linear"}
+                </button>
+              {/each}
+            </div>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <p
+              class="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 ml-1"
+            >
               Name sorting
             </p>
             <div

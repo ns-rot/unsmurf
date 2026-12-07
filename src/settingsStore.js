@@ -10,6 +10,7 @@ const settingsSchema = {
   showPuppetmasters:  { type: "boolean", default: true },
   showCTE:            { type: "boolean", default: true },
   dateFormat:         { type: "enum", values: ["absolute", "relative"], default: "absolute" },
+  plotScale:          { type: "enum", values: ["log", "linear"], default: "log" },
   redEpics:           { type: "boolean", default: true },
   rainbowLegs:        { type: "boolean", default: true },
   linkTypeTallySent:      { type: "enum", values: ["nation", "trades", "buys", "sells", "unsmurf", "boneyard", "custom"], default: "unsmurf" },
