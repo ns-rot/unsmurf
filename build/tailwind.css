@@ -1117,6 +1117,11 @@ body:is(.dark *){
   height: 6rem;
 }
 
+.size-3{
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
 .size-3\.5{
   width: 0.875rem;
   height: 0.875rem;
@@ -1776,6 +1781,10 @@ body:is(.dark *){
   border-radius: 2px;
 }
 
+.rounded-\[4px\]{
+  border-radius: 4px;
+}
+
 .rounded-full{
   border-radius: 9999px;
 }
@@ -2215,6 +2224,14 @@ body:is(.dark *){
 
 .fill-gray-700{
   fill: #374151;
+}
+
+.fill-gray-900{
+  fill: #111827;
+}
+
+.fill-red-600{
+  fill: #dc2626;
 }
 
 .object-cover{
@@ -3195,6 +3212,14 @@ body {
   background-color: rgb(17 24 39 / var(--tw-bg-opacity, 1)) !important;
 }
 
+.dark\:block:is(.dark *){
+  display: block;
+}
+
+.dark\:hidden:is(.dark *){
+  display: none;
+}
+
 .dark\:divide-gray-700\/50:is(.dark *) > :not([hidden]) ~ :not([hidden]){
   border-color: rgb(55 65 81 / 0.5);
 }
@@ -3388,8 +3413,16 @@ body {
   --tw-gradient-stops: var(--tw-gradient-from), rgb(31 41 55 / 0.8) var(--tw-gradient-via-position), var(--tw-gradient-to);
 }
 
+.dark\:fill-gray-100:is(.dark *){
+  fill: #f3f4f6;
+}
+
 .dark\:fill-gray-200:is(.dark *){
   fill: #e5e7eb;
+}
+
+.dark\:fill-red-400:is(.dark *){
+  fill: #f87171;
 }
 
 .dark\:fill-white:is(.dark *){
