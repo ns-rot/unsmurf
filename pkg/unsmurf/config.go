@@ -136,6 +136,7 @@ type Paths struct {
 	AllNations     string
 	CurrentNations string
 	WANations      string
+	Manifest       string
 }
 
 // PathsFor returns the standard .data/static layout.
@@ -147,6 +148,7 @@ func PathsFor(dataDir string) Paths {
 		AllNations:     filepath.Join(static, "allNations.txt.br"),
 		CurrentNations: filepath.Join(static, "currentNations.txt"),
 		WANations:      filepath.Join(static, "currentWANations.txt"),
+		Manifest:       filepath.Join(static, "manifest.json"),
 	}
 }
 

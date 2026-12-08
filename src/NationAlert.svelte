@@ -11,6 +11,7 @@
     searchNations,
   } from "./sheetFetch.js";
   import PuppetPopup from "./PuppetPopup.svelte";
+  import CacheRefresh from "./CacheRefresh.svelte";
 
   import { settingsStore } from "./settingsStore.js";
   import { getAllNationLinks } from "./dataUtils.js";
@@ -41,10 +42,7 @@
   $: ratioTooltip = isFiltered
     ? `${visibleCount.toLocaleString()} of ${totalCount.toLocaleString()} records`
     : "";
-  $: fullCacheTime = cacheTime ? new Date(cacheTime).toLocaleString() : "";
-  $: shortCacheTime = cacheTime
-    ? new Date(cacheTime).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-    : "";
+
 
   $: dataReady = $settingsStore.dataFetched;
   $: canonicalizedName = canonicalizeName(nationId);
@@ -455,33 +453,7 @@
               <span class="text-gray-300 dark:text-gray-600 select-none" aria-hidden="true">·</span>
             {/if}
 
-            {#if onRefresh}
-              <button
-                type="button"
-                on:click={onRefresh}
-                aria-label="Refresh cached data"
-                title={`Cached ${fullCacheTime} — Refresh`}
-                class="inline-flex items-center gap-1 hover:text-gray-800 dark:hover:text-gray-200 transition focus:outline-none whitespace-nowrap"
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  class="w-3.5 h-3.5"
-                  aria-hidden="true"
-                >
-                  <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-                  <path d="M21 3v5h-5" />
-                </svg>
-                <span>{shortCacheTime}</span>
-              </button>
-            {:else}
-              <span title={`Cached ${fullCacheTime}`}>{shortCacheTime}</span>
-            {/if}
+            <CacheRefresh {cacheTime} {onRefresh} {loading} />
           </div>
         </div>
       {/if}
@@ -637,18 +609,10 @@
           {/if}
 
           <div
-            class="text-sm text-gray-500 dark:text-gray-400 mt-auto text-right"
+            class="mt-auto text-right"
             in:fly={{ x: 10, duration: 300, delay: 100 }}
           >
-            Cached {fullCacheTime}
-            {#if onRefresh}
-              <button
-                on:click={onRefresh}
-                class="text-gray-600 dark:text-gray-400 hover:underline ml-1"
-              >
-                Refresh
-              </button>
-            {/if}
+            <CacheRefresh {cacheTime} {onRefresh} {loading} />
           </div>
         </div>
       {/if}

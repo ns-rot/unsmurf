@@ -1,5 +1,5 @@
 import { get, writable } from 'svelte/store';
-import { createVersionedStorage } from './storageUtils';
+import { createVersionedStorage } from './storageUtils.js';
 
 const SETTINGS_KEY = "unsmurfSettings";
 const SETTINGS_VERSION = 2;

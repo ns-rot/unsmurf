@@ -243,6 +243,10 @@ func (c *Config) UpdateNationStates(ctx context.Context) (*NationStatesReport, e
 		report.WAUpdated = true
 	}
 
+	if err := writeManifest(paths); err != nil {
+		return nil, fmt.Errorf("write manifest: %w", err)
+	}
+
 	report.Duration = time.Since(started)
 	logger.Info("NationStates update complete",
 		"current", report.Current,

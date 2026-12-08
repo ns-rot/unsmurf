@@ -3,8 +3,9 @@
   import LoadingTable from './LoadingTable.svelte';
   import {
     makeCardPairColumns,
-    makeCardPaidRows,
-    makeCardGiftPairRows,
+    makeCardPaidRow,
+    makeCardGiftPairRow,
+    cardTradeSearchText,
   } from './dataUtils.js';
 
   export let loading = false;
@@ -26,9 +27,9 @@
   $: compact = paid && width > 0 && width < STACK_BELOW;
 
   $: columns = makeCardPairColumns(paid, paid, compact);
-  $: rows = paid
-    ? makeCardPaidRows(records, "detailedReceived", avgSeries, compact)
-    : makeCardGiftPairRows(records, "detailedReceived", avgSeries);
+  // Lazy rows (factory mode): subset is filtered record references only;
+  // row HTML is built by CollapsibleTable solely for rendered rows.
+  $: subset = records.filter((r) => paid ? r.price !== 0 : r.price === 0);
 </script>
 
 <div bind:clientWidth={width} class="min-w-0">
@@ -38,7 +39,12 @@
     <CollapsibleTable
       {title}
       {columns}
-      {rows}
+      rowsKey={subset}
+      totalRows={subset.length}
+      getRow={(i) => paid
+        ? makeCardPaidRow(subset[i], "detailedReceived", avgSeries, compact)
+        : makeCardGiftPairRow(subset[i], "detailedReceived", avgSeries)}
+      getSearchDocument={(i) => cardTradeSearchText(subset[i], paid ? avgSeries : null)}
       defaultRows={25}
       increment={25}
       {filterLabel}

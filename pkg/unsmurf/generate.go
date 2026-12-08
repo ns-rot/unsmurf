@@ -903,6 +903,10 @@ func (c *Config) GeneratePuppetData(ctx context.Context) (*GenerateReport, error
 		return nil, err
 	}
 
+	if err := writeManifest(paths); err != nil {
+		return nil, fmt.Errorf("write manifest: %w", err)
+	}
+
 	tsvInfo, err := os.Stat(paths.PuppetData)
 	if err != nil {
 		return nil, err

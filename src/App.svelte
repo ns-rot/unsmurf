@@ -45,8 +45,6 @@ import {
   makeTallyRows,
   makeTradeColumns,
   makeGiftColumns,
-  makeTradeRows,
-  makeGiftRows,
   pickRandomCandidate,
   refillRandomCandidates,
   randomCandidateCount,
@@ -231,23 +229,40 @@ import {
     document.title = `Unsmurf | ${uncanonicalizeName(safeNation)}`;
 
     try {
+      // A stale-while-revalidate update can land before the awaited initial
+      // results are assigned; remember which sides already refreshed so the
+      // stale snapshot cannot overwrite fresher data.
+      const refreshed = { buyer: false, seller: false };
       const fetches = [
-        fetchData("buyer", safeNation, forceRefresh),
-        fetchData("seller", safeNation, forceRefresh),
+        fetchData("buyer", safeNation, forceRefresh, {
+          onUpdate: (fresh) => {
+            if (requestId !== tradeLoadRequest) return;
+            refreshed.buyer = true;
+            buys = fresh.trades;
+            if (fresh.cacheTime) lastCacheTime = fresh.cacheTime;
+          },
+        }),
+        fetchData("seller", safeNation, forceRefresh, {
+          onUpdate: (fresh) => {
+            if (requestId !== tradeLoadRequest) return;
+            refreshed.seller = true;
+            sells = fresh.trades;
+            if (fresh.cacheTime) lastCacheTime = fresh.cacheTime;
+          },
+        }),
       ];
-      if (forceRefresh) fetches.push(fetchSheets(true));
       const [fetchedBuys, fetchedSells] = await Promise.all(fetches);
 
       // A later lookup owns the view if requests complete out of order.
       if (requestId !== tradeLoadRequest) return;
 
-      buys = fetchedBuys.trades;
-      sells = fetchedSells.trades;
+      if (!refreshed.buyer) buys = fetchedBuys.trades;
+      if (!refreshed.seller) sells = fetchedSells.trades;
       const nextExtent = getTradesTimestampExtent(buys, sells);
       rangePreset = getDefaultRangePreset(nextExtent.minTs, nextExtent.maxTs);
       customZoom = null;
       presetAnchorEnd = null;
-      lastCacheTime = fetchedBuys.cacheTime || fetchedSells.cacheTime || Date.now();
+      lastCacheTime = fetchedBuys.cacheTime || fetchedSells.cacheTime || null;
       loadedNationId = requestedNationId;
     } finally {
       if (requestId === tradeLoadRequest) {
@@ -624,6 +639,7 @@ import {
         <NationAlert
           nationId={loadedNationId}
           cacheTime={lastCacheTime}
+          {loading}
           onRefresh={() => loadTradeData(true)}
           onReport={() => { reportNationName = uncanonicalizeName(loadedNationId); showReportPopup = true; }}
           hasRecords={buys.length > 0 || sells.length > 0}
@@ -686,9 +702,7 @@ import {
           buys={visibleBuys}
           sells={visibleSells}
           {makeTradeColumns}
-          {makeTradeRows}
           {makeGiftColumns}
-          {makeGiftRows}
           {filterLabel}
           {filterTitle}
           {allTimeCounts}

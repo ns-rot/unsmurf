@@ -4,6 +4,7 @@
   import LinkSelect from "./LinkSelect.svelte";
   import { fetchSheets } from "./sheetFetch.js";
   import { refillRandomCandidates } from "./dataUtils.js";
+  import { clearTradeBuckets } from "./tradeCache.js";
 
   export let showConfig = false; // ✅ Prop to control visibility
   export let closeConfig; // ✅ Callback to close modal
@@ -65,9 +66,19 @@
   });
 
   function clearLocalStorageKeys(prefix) {
+    // On the beta deploy, physical keys carry a `beta_` prefix (see the
+    // Storage patch in index.html), so match both forms.
     Object.keys(localStorage).forEach((key) => {
-      if (key.startsWith(prefix)) localStorage.removeItem(key);
+      if (key.startsWith(prefix) || key.startsWith(`beta_${prefix}`)) localStorage.removeItem(key);
     });
+  }
+
+  async function deleteStaticCaches() {
+    if (typeof caches === "undefined") return;
+    const names = await caches.keys();
+    await Promise.all(
+      names.filter((name) => name.startsWith("unsmurf-static")).map((name) => caches.delete(name))
+    );
   }
 
   function flashCleared(action) {
@@ -78,11 +89,9 @@
   async function clearAll() {
     clearing = 'all';
     try {
-      clearLocalStorageKeys("unsmurf_cache_");
+      await clearTradeBuckets();
       clearLocalStorageKeys("unsmurf_random_state");
-      if (typeof caches !== "undefined") {
-        await caches.delete("unsmurf-static-data");
-      }
+      await deleteStaticCaches();
       await fetchSheets(true);
       flashCleared('all');
     } catch (e) {
@@ -109,9 +118,7 @@
   async function clearSheets() {
     clearing = 'sheets';
     try {
-      if (typeof caches !== "undefined") {
-        await caches.delete("unsmurf-static-data");
-      }
+      await deleteStaticCaches();
       await fetchSheets(true);
       flashCleared('sheets');
     } catch (e) {
@@ -124,7 +131,7 @@
   async function clearTradeCache() {
     clearing = 'trades';
     try {
-      clearLocalStorageKeys("unsmurf_cache_");
+      await clearTradeBuckets();
       flashCleared('trades');
     } catch (e) {
       console.error("Failed to clear trade cache:", e);

@@ -3,108 +3,202 @@
 // URLs for data
 const puppetDataUrl = "https://raw.githubusercontent.com/ns-rot/unsmurf/data/static/puppetData.json";
 const currentNationsUrl = "https://raw.githubusercontent.com/ns-rot/unsmurf/data/static/currentNations.json";
+const manifestUrl = "https://raw.githubusercontent.com/ns-rot/unsmurf/data/static/manifest.json";
+// Synthetic key inside Cache Storage holding { generation, storedAt, ... }
+// for the cached puppet/current-nations pair.
+const META_URL = "https://unsmurf.invalid/static-cache-meta.json";
+// Pre-v2 shared cache name (both deploys). Superseded by the namespaced
+// v2 caches; deleted opportunistically so upgrading doesn't orphan ~14 MB.
+const LEGACY_CACHE_NAME = "unsmurf-static-data";
+// Used only when no manifest is published yet (older data snapshot):
+// matches the aggregator's 12h publish cadence instead of the old 24h,
+// which could lag a full generation behind.
+const FALLBACK_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
-// Caches
+function cacheName() {
+    const env = self.location.pathname.includes("/beta/") ? "beta" : "prod";
+    return `unsmurf-static-v2-${env}`;
+}
+
+// Processed datasets. Rebuilt from scratch on every run (see handleStart) —
+// the worker is long-lived now, so stale entries must never accumulate.
 let puppetMasterCache = {};
 let masterToPuppetsCache = {};
 let currentNationSet = new Set();
 let puppetDataVersion = 1;
 
-self.onmessage = async (e) => {
-    const { type, auxUrl, auxData, forceRefresh } = e.data;
-
-    if (type === 'start') {
-        try {
-            await fetchData(auxUrl, auxData, forceRefresh);
-
-            // Send data back to main thread
-            self.postMessage({
-                type: 'success',
-                payload: {
-                    puppetDataVersion,
-                    puppetMasterCache,
-                    masterToPuppetsCache, // This will be sent as a plain object/array structure
-                    currentNationList: Array.from(currentNationSet)
-                }
-            });
-        } catch (err) {
-            console.error("Worker error:", err);
-            self.postMessage({ type: 'error', message: err.message });
-        }
-    }
+// Serialize starts: messages are handled one at a time, in order, so a
+// second start can never interleave with the first's fetches/processing.
+let queue = Promise.resolve();
+self.onmessage = (e) => {
+    const data = e.data || {};
+    if (data.type !== 'start') return;
+    queue = queue.then(() => handleStart(data)).catch(() => {});
 };
 
-async function fetchData(auxUrl, auxData, forceRefresh) {
-    // Fetch main data in parallel
-    const promises = [
-        fetchWithCache(puppetDataUrl, forceRefresh).then(res => res.json()),
-        fetchWithCache(currentNationsUrl, forceRefresh).then(res => res.json())
-    ];
+async function handleStart({ requestId, auxUrl, auxData, forceRefresh }) {
+    try {
+        puppetMasterCache = {};
+        masterToPuppetsCache = {};
+        currentNationSet = new Set();
+        puppetDataVersion = 1;
 
-    if (auxUrl) {
-        promises.push(fetch(auxUrl).then(res => res.ok ? res.text() : null).catch(() => null));
-    } else {
-        promises.push(Promise.resolve(null));
+        const { puppetData, currentNations, meta } = await loadStaticDataset(forceRefresh);
+
+        // Record the schema version of the fetched puppet data (older clients keep parsing v1 rows)
+        puppetDataVersion = typeof puppetData?.version === 'number' ? puppetData.version : 1;
+
+        // Process Main Puppet Data (JSON)
+        processGroupedJson(puppetData);
+
+        // Process Current Nations (JSON List)
+        if (Array.isArray(currentNations)) {
+            currentNations.forEach(n => currentNationSet.add(n)); // Already normalized in file
+        }
+
+        // Process Aux Data if any (Legacy TSV)
+        let fetchedAuxData = null;
+        if (auxUrl) {
+            try {
+                const res = await fetch(auxUrl);
+                fetchedAuxData = res.ok ? await res.text() : null;
+            } catch {
+                fetchedAuxData = null;
+            }
+        }
+        if (fetchedAuxData) processTsvClientSide(fetchedAuxData);
+        if (auxData) processTsvClientSide(auxData);
+
+        self.postMessage({
+            type: 'success',
+            requestId,
+            payload: {
+                puppetDataVersion,
+                puppetMasterCache,
+                masterToPuppetsCache, // This will be sent as a plain object/array structure
+                currentNationList: Array.from(currentNationSet),
+                staticMeta: meta || null,
+            }
+        });
+    } catch (err) {
+        console.error("Worker error:", err);
+        self.postMessage({ type: 'error', requestId, message: err.message });
     }
-
-    const [puppetData, currentNations, fetchedAuxData] = await Promise.all(promises);
-
-    // Record the schema version of the fetched puppet data (older clients keep parsing v1 rows)
-    puppetDataVersion = typeof puppetData?.version === 'number' ? puppetData.version : 1;
-
-    // Process Main Puppet Data (JSON)
-    processGroupedJson(puppetData);
-
-    // Process Current Nations (JSON List)
-    if (Array.isArray(currentNations)) {
-        currentNations.forEach(n => currentNationSet.add(n)); // Already normalized in file
-    }
-
-    // Process Aux Data if any (Legacy TSV)
-    if (fetchedAuxData) processTsvClientSide(fetchedAuxData);
-    if (auxData) processTsvClientSide(auxData);
 }
 
-async function fetchWithCache(url, force = false) {
-    const cacheName = "unsmurf-static-data";
-    const cacheDuration = 24 * 60 * 60 * 1000; // 24 hours
+async function openStaticCache() {
+    if (!("caches" in self)) return null;
+    try {
+        return await caches.open(cacheName());
+    } catch {
+        return null;
+    }
+}
 
-    if ("caches" in self && !force) {
-        try {
-            const cache = await caches.open(cacheName);
-            const cachedResponse = await cache.match(url);
-            if (cachedResponse) {
-                // Check age via Date header
-                const dateHeader = cachedResponse.headers.get("Date");
-                if (dateHeader) {
-                    const cachedTime = new Date(dateHeader).getTime();
-                    const now = Date.now();
-                    if (now - cachedTime < cacheDuration) {
-                        return cachedResponse;
-                    }
-                    console.log(`Cache for ${url} expired (${Math.round((now - cachedTime) / 3600000)}h old). Refreshing...`);
-                } else {
-                    // No date header, assume stale to be safe
-                    console.log(`Cache for ${url} has no date header. Refreshing...`);
-                }
-            }
-        } catch (e) {
-            console.warn("Cache match failed", e);
+async function readStaticMeta(cache) {
+    if (!cache) return null;
+    try {
+        const res = await cache.match(META_URL);
+        return res ? await res.json() : null;
+    } catch {
+        return null;
+    }
+}
+
+async function readCachedPair(cache) {
+    if (!cache) return null;
+    try {
+        const [puppetRes, nationsRes] = await Promise.all([
+            cache.match(puppetDataUrl),
+            cache.match(currentNationsUrl),
+        ]);
+        if (!puppetRes || !nationsRes) return null;
+        const [puppetData, currentNations] = await Promise.all([puppetRes.json(), nationsRes.json()]);
+        return { puppetData, currentNations };
+    } catch {
+        return null;
+    }
+}
+
+function generationFromManifest(manifest) {
+    if (!manifest) return null;
+    const files = manifest.files || {};
+    const puppetSha = files["puppetData.json"]?.sha256;
+    const nationsSha = files["currentNations.json"]?.sha256;
+    if (manifest.generation && puppetSha && nationsSha) return manifest.generation;
+    if (puppetSha && nationsSha) return `${puppetSha}:${nationsSha}`;
+    return null;
+}
+
+async function fetchManifest() {
+    try {
+        const res = await fetch(manifestUrl, { cache: "no-store" });
+        if (!res.ok) return null;
+        return await res.json();
+    } catch {
+        return null;
+    }
+}
+
+async function loadStaticDataset(forceRefresh) {
+    if ("caches" in self) {
+        try { await caches.delete(LEGACY_CACHE_NAME); } catch {}
+    }
+    const cache = await openStaticCache();
+    const cached = await readCachedPair(cache);
+    const meta = await readStaticMeta(cache);
+
+    // A ~300-byte manifest check replaces trusting the cached response's
+    // Date header: if the generation is unchanged, both multi-MB payloads
+    // are served from Cache Storage without any re-download.
+    const manifest = await fetchManifest();
+    const generation = generationFromManifest(manifest);
+
+    if (cached && !forceRefresh) {
+        if (generation && meta?.generation === generation) {
+            return { ...cached, meta };
+        }
+        if (!generation && meta?.storedAt && Date.now() - meta.storedAt < FALLBACK_MAX_AGE_MS) {
+            return { ...cached, meta };
         }
     }
 
-    const response = await fetch(url);
+    try {
+        return await fetchAndStoreStatic(cache, generation, manifest);
+    } catch (err) {
+        // Network failure must not blank the app when a usable (if stale)
+        // generation is already cached.
+        if (cached) return { ...cached, meta };
+        throw err;
+    }
+}
 
-    if (response.ok && "caches" in self) {
+async function fetchAndStoreStatic(cache, generation, manifest) {
+    const [puppetRes, nationsRes] = await Promise.all([fetch(puppetDataUrl), fetch(currentNationsUrl)]);
+    if (!puppetRes.ok || !nationsRes.ok) {
+        throw new Error(`static data fetch failed (${puppetRes.status}/${nationsRes.status})`);
+    }
+    const [puppetData, currentNations] = await Promise.all([puppetRes.clone().json(), nationsRes.clone().json()]);
+
+    const newMeta = {
+        generation,
+        storedAt: Date.now(),
+        generatedAt: manifest?.generatedAt || null,
+        schemaVersion: manifest?.schemaVersion ?? null,
+    };
+    if (cache) {
         try {
-            const cache = await caches.open(cacheName);
-            await cache.put(url, response.clone());
+            await cache.put(puppetDataUrl, puppetRes.clone());
+            await cache.put(currentNationsUrl, nationsRes.clone());
+            await cache.put(
+                META_URL,
+                new Response(JSON.stringify(newMeta), { headers: { "Content-Type": "application/json" } })
+            );
         } catch (e) {
-            console.warn("Cache put failed", e);
+            console.warn("Static cache put failed", e);
         }
     }
-
-    return response;
+    return { puppetData, currentNations, meta: newMeta };
 }
 
 function processGroupedJson(data) {

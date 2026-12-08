@@ -1,7 +1,7 @@
 // sheetFetch.js
 
-import { settingsStore } from "./settingsStore";
-import { createVersionedStorage } from "./storageUtils";
+import { settingsStore } from "./settingsStore.js";
+import { createVersionedStorage } from "./storageUtils.js";
 
 // Tracks the puppetData.json schema version this deployment understands.
 // If a previous session stored an older schema, we bypass the HTTP cache and refetch.
@@ -16,73 +16,116 @@ export let puppetMasterCache = null; // Cache for puppet-master mappings
 export let masterToPuppetsCache = null; // Reverse cache for master-to-puppet mappings
 export let currentNationsCache = null; // Cache for current nations list
 export let currentNationSet = null; // Set for fast current nation lookups
+export let staticDataMeta = null; // Generation/stored-at metadata from the worker
 
-const puppetDataUrl = "https://raw.githubusercontent.com/ns-rot/unsmurf/data/static/puppetData.tsv"; // URL to your preprocessed Puppet TSV file
-const currentNationsUrl = "https://raw.githubusercontent.com/ns-rot/unsmurf/data/static/currentNations.txt"; // URL to your current nations file
+// One long-lived worker handles all dataset loads. The worker serializes
+// starts internally, correlates responses by requestId, rebuilds its maps
+// from scratch per run, and decides cache-vs-network via Cache Storage
+// (manifest generation check inside the worker). Concurrent non-force
+// callers share a single in-flight request instead of racing workers.
+let sharedWorker = null;
+let workerRequestSeq = 0;
+let inflightSheets = null;
+const pendingWorkerRequests = new Map();
 
+function getSharedWorker() {
+  if (sharedWorker) return sharedWorker;
+
+  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+
+  worker.onmessage = (e) => {
+    const { type, payload, message, requestId } = e.data || {};
+    // Back-compat shim: a worker script served from the HTTP cache can lag
+    // one deploy behind this bundle and replies without a requestId.
+    let pending = requestId != null ? pendingWorkerRequests.get(requestId) : undefined;
+    if (requestId != null) pendingWorkerRequests.delete(requestId);
+    if (!pending && requestId == null && pendingWorkerRequests.size === 1) {
+      const [onlyId, onlyPending] = pendingWorkerRequests.entries().next().value;
+      pendingWorkerRequests.delete(onlyId);
+      pending = onlyPending;
+    }
+    if (!pending) return;
+
+    if (type === 'success') {
+      puppetMasterCache = payload.puppetMasterCache;
+      masterToPuppetsCache = payload.masterToPuppetsCache;
+      currentNationsCache = payload.currentNationList;
+      currentNationSet = new Set(payload.currentNationList);
+      staticDataMeta = payload.staticMeta || null;
+
+      if (typeof payload.puppetDataVersion === 'number') {
+        if (payload.puppetDataVersion !== DATA_SCHEMA_VERSION) {
+          console.warn(`Server data uses schema v${payload.puppetDataVersion}, this build expects v${DATA_SCHEMA_VERSION}.`);
+        }
+        dataSchemaStorage.save({ schema: DATA_SCHEMA_VERSION, version: 1 });
+      }
+
+      console.log(`Loaded ${Object.keys(puppetMasterCache).length} puppets.`);
+      console.log(`Loaded ${Object.keys(masterToPuppetsCache).length} masters with puppets.`);
+
+      // Update the settings store to indicate data has been fetched
+      settingsStore.update((s) => ({
+        ...s,
+        dataFetched: true,
+      }));
+
+      pending.resolve();
+    } else if (type === 'error') {
+      console.error("Worker error:", message);
+      pending.reject(new Error(message));
+    }
+  };
+
+  worker.onerror = (err) => {
+    console.error("Worker script error:", err);
+    const failure = err instanceof Error ? err : new Error("Worker script error");
+    for (const pending of pendingWorkerRequests.values()) pending.reject(failure);
+    pendingWorkerRequests.clear();
+    inflightSheets = null;
+    worker.terminate();
+    if (sharedWorker === worker) sharedWorker = null;
+  };
+
+  sharedWorker = worker;
+  return worker;
+}
 
 /**
- * Fetches and caches puppet data, S4 data, and current nations from their respective files.
- * Uses a Web Worker to prevent blocking the main thread.
+ * Fetches and caches puppet data and current nations.
+ * Uses a persistent Web Worker to prevent blocking the main thread.
+ * Concurrent calls without `forceRefresh` share one in-flight load.
  */
 export async function fetchSheets(forceRefresh = false) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  if (inflightSheets && !forceRefresh) return inflightSheets;
 
-    worker.onmessage = (e) => {
-      const { type, payload, message } = e.data;
+  // Force a refetch if a schema bump is pending from an earlier session
+  const storedSchema = dataSchemaStorage.read().schema || 1;
+  const force = forceRefresh || storedSchema < DATA_SCHEMA_VERSION;
+  if (force && !forceRefresh) {
+    console.log(`Data schema bumped (${storedSchema} -> ${DATA_SCHEMA_VERSION}); bypassing cache.`);
+  }
 
-      if (type === 'success') {
-        puppetMasterCache = payload.puppetMasterCache;
-        masterToPuppetsCache = payload.masterToPuppetsCache;
-        currentNationsCache = payload.currentNationList;
-        currentNationSet = new Set(payload.currentNationList);
-
-        if (typeof payload.puppetDataVersion === 'number') {
-          if (payload.puppetDataVersion !== DATA_SCHEMA_VERSION) {
-            console.warn(`Server data uses schema v${payload.puppetDataVersion}, this build expects v${DATA_SCHEMA_VERSION}.`);
-          }
-          dataSchemaStorage.save({ schema: DATA_SCHEMA_VERSION, version: 1 });
-        }
-
-        console.log(`Loaded ${Object.keys(puppetMasterCache).length} puppets.`);
-        console.log(`Loaded ${Object.keys(masterToPuppetsCache).length} masters with puppets.`);
-
-        // Update the settings store to indicate data has been fetched
-        settingsStore.update((s) => ({
-          ...s,
-          dataFetched: true,
-        }));
-
-        worker.terminate();
-        resolve();
-      } else if (type === 'error') {
-        console.error("Worker error:", message);
-        worker.terminate();
-        reject(new Error(message));
-      }
-    };
-
-    worker.onerror = (err) => {
-      console.error("Worker script error:", err);
-      reject(err);
-    };
-
-    // Force a refetch if a schema bump is pending from an earlier session
-    const storedSchema = dataSchemaStorage.read().schema || 1;
-    const force = forceRefresh || storedSchema < DATA_SCHEMA_VERSION;
-    if (force && !forceRefresh) {
-      console.log(`Data schema bumped (${storedSchema} -> ${DATA_SCHEMA_VERSION}); bypassing cache.`);
-    }
-
-    // Send start message
-    worker.postMessage({
-      type: 'start',
-      auxUrl: window.UNSMURF_AUX_URL || null,
-      auxData: window.UNSMURF_AUX_DATA || null,
-      forceRefresh: force
-    });
+  const worker = getSharedWorker();
+  const requestId = ++workerRequestSeq;
+  const request = new Promise((resolve, reject) => {
+    pendingWorkerRequests.set(requestId, { resolve, reject });
   });
+
+  worker.postMessage({
+    type: 'start',
+    requestId,
+    auxUrl: window.UNSMURF_AUX_URL || null,
+    auxData: window.UNSMURF_AUX_DATA || null,
+    forceRefresh: force,
+  });
+
+  if (!force) inflightSheets = request;
+  request
+    .catch(() => {})
+    .finally(() => {
+      if (inflightSheets === request) inflightSheets = null;
+    });
+  return request;
 }
 
 /**

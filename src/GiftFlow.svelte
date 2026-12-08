@@ -223,17 +223,24 @@
   function buildModel(f, withSelf, _compact, markCte) {
     if (!f || !Array.isArray(f.groups) || f.groups.length === 0) return null;
     const sourceGroups = f.groups;
-    const sourceMatrix = f.matrix;
     const n = sourceGroups.length;
-    const volume = sourceGroups.map((_, i) => {
-      let s = 0;
-      for (let j = 0; j < n; j++) {
-        const outgoing = i === j && !withSelf ? 0 : sourceMatrix[i][j];
-        const incoming = j === i && !withSelf ? 0 : sourceMatrix[j][i];
-        s += outgoing + incoming;
+    // Volume per group from the sparse edge list in O(E). (The previous
+    // dense-matrix version was O(n^2) in both time and memory — for a
+    // giant with tens of thousands of distinct partners that is billions
+    // of operations before the chart collapses to MAX_NODES anyway.)
+    const groupIndex = new Map(sourceGroups.map((g, i) => [g, i]));
+    const volume = new Array(n).fill(0);
+    for (const edge of f.edges || []) {
+      const i = groupIndex.get(edge.from);
+      const j = groupIndex.get(edge.to);
+      if (i == null || j == null) continue;
+      if (i === j) {
+        if (withSelf) volume[i] += 2 * edge.count;
+      } else {
+        volume[i] += edge.count;
+        volume[j] += edge.count;
       }
-      return s;
-    });
+    }
 
     const ranked = sourceGroups
       .map((_, i) => [volume[i], i])
@@ -255,15 +262,21 @@
     buckets.forEach((bucket, bi) => {
       for (const gi of bucket.members) {
         sourceToBucket.set(gi, bi);
-        ownCounts[bi] += sourceMatrix[gi][gi];
       }
     });
-    for (const [gi, bi] of sourceToBucket) {
-      for (const [gj, bj] of sourceToBucket) {
-        const count = sourceMatrix[gi][gj];
-        matrix[bi][bj] += count;
-        if (bi === bj && gi !== gj) collapsedCounts[bi] += count;
-      }
+    // Collapse via the sparse edge list in O(E) instead of an n^2 pair loop.
+    // Edges touching unranked groups (volume 0 — e.g. self-only when
+    // withSelf is false) are skipped, matching the previous behavior.
+    for (const edge of f.edges || []) {
+      const gi = groupIndex.get(edge.from);
+      const gj = groupIndex.get(edge.to);
+      if (gi == null || gj == null) continue;
+      const bi = sourceToBucket.get(gi);
+      const bj = sourceToBucket.get(gj);
+      if (bi == null || bj == null) continue;
+      matrix[bi][bj] += edge.count;
+      if (gi === gj) ownCounts[bi] += edge.count;
+      else if (bi === bj) collapsedCounts[bi] += edge.count;
     }
     const eff = (gi, gj) => {
       if (gi !== gj) return matrix[gi][gj];

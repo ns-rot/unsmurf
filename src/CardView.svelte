@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import { settingsStore } from "./settingsStore";
   import TallyTables from "./TallyTables.svelte";
+  import CacheRefresh from "./CacheRefresh.svelte";
   import CardDetailedTables from "./CardDetailedTables.svelte";
   import GiftFlow from "./GiftFlow.svelte";
   import TradeActivityPlot from "./TradeActivityPlot.svelte";
@@ -129,7 +130,13 @@
     let fetched = [];
     let cacheTime = null;
     if (id && seasonValue) {
-      ({ trades: fetched, cacheTime } = await fetchCardData(id, seasonValue, forceRefresh));
+      ({ trades: fetched, cacheTime } = await fetchCardData(id, seasonValue, forceRefresh, {
+        onUpdate: (fresh) => {
+          if (loadSequence !== cardLoadSequence) return;
+          trades = fresh.trades;
+          lastCacheTime = fresh.cacheTime;
+        },
+      }));
     }
     if (loadSequence !== cardLoadSequence) return;
     trades = fetched;
@@ -316,7 +323,6 @@
   }
 
   $: allCounts = countByKind(trades);
-  $: fullCacheTime = lastCacheTime ? new Date(lastCacheTime).toLocaleString() : "";
   $: traderCount = (() => {
     const seen = new Set();
     for (const t of trades) {
@@ -527,20 +533,7 @@
 {#if lastCacheTime || loading || hasLookup}
   <div class="mt-1.5 flex min-h-[18px] items-center justify-end gap-1.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
     {#if lastCacheTime && trades.length > 0}
-      <span>Cached {fullCacheTime}</span>
-      <span class="text-gray-300 dark:text-gray-600 select-none" aria-hidden="true">·</span>
-      <button
-        type="button"
-        on:click={() => loadCard(true)}
-        class="inline-flex items-center gap-1 hover:text-gray-800 dark:hover:text-gray-200 transition"
-        title="Refresh cached data"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5" aria-hidden="true">
-          <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-          <path d="M21 3v5h-5" />
-        </svg>
-        Refresh
-      </button>
+      <CacheRefresh cacheTime={lastCacheTime} onRefresh={() => loadCard(true)} {loading} />
     {:else if loading}
       <span class="opacity-60">Loading…</span>
     {/if}

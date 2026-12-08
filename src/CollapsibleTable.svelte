@@ -16,6 +16,15 @@
   export let title = "";
   export let columns = [];
   export let rows = [];
+  // Factory mode (alternative to `rows`): rows are built on demand via
+  // getRow(index) — only for rows actually measured/rendered — with
+  // totalRows as the count, rowsKey as the metrics-cache identity token
+  // (e.g. the underlying record subset array), and getSearchDocument(index)
+  // supplying plain search text without building row HTML.
+  export let totalRows = null;
+  export let getRow = null;
+  export let getSearchDocument = null;
+  export let rowsKey = null;
   export let defaultRows = 25;
   export let increment = 25;
   export let onCopy = null;
@@ -28,7 +37,10 @@
 
   let searchQuery = "";
   let showTableSearch = false;
-  let filteredRows = rows;
+  let filteredIndices = null; // null = unfiltered (identity mapping)
+  let filteredCount = 0;
+  let baseCount = 0;
+  let factoryMode = false;
   let searchDocuments = [];
   let previousGlobalSearch = "";
 
@@ -59,29 +71,65 @@
     relativeDates = lastDefaultDateFormat === "relative";
   }
   $: isFiltered = Boolean(filterLabel);
-  $: isEmptyWithHistory = !searchQuery.trim() && isFiltered && rows.length === 0 && allTimeCount != null && allTimeCount > 0;
+  $: factoryMode = typeof getRow === "function";
+  $: baseCount = factoryMode ? (totalRows || 0) : (rows?.length || 0);
+  $: isEmptyWithHistory = !searchQuery.trim() && isFiltered && baseCount === 0 && allTimeCount != null && allTimeCount > 0;
   $: emptyScope = filterLabel === "Custom" ? "range" : filterLabel;
-  $: showAllTimeInFooter = isFiltered && showAllTimeTotal && rows.length > 0 && allTimeCount != null && allTimeCount > rows.length;
-  $: searchDocuments = rows.map((row) => normalizeSearchText(row.map((cell) => {
-    const value = typeof cell === "object" && cell !== null ? cell.value : cell;
-    const copy = typeof cell === "object" && cell !== null ? cell.copy : "";
-    return `${extractText(value)} ${copy ?? ""}`;
-  }).join(" ")));
+  $: showAllTimeInFooter = isFiltered && showAllTimeTotal && baseCount > 0 && allTimeCount != null && allTimeCount > baseCount;
+  // Search documents are built lazily, only while a search term is active:
+  // for giant datasets this is an O(rows) regex pass over every cell plus a
+  // retained string per row, paid on every rows change even with no search.
+  // Arguments are passed explicitly so Svelte tracks every input.
+  $: searchDocuments = (normalizeSearchText(searchQuery) || normalizeSearchText(globalSearch))
+    ? buildSearchDocuments(rows, baseCount, getRow, getSearchDocument, factoryMode)
+    : [];
   $: localSearchTerm = normalizeSearchText(searchQuery);
   $: globalSearchTerm = normalizeSearchText(globalSearch);
   $: if (globalSearchTerm !== previousGlobalSearch) {
     previousGlobalSearch = globalSearchTerm;
     visibleCount = defaultRows;
   }
-  $: filteredRows = localSearchTerm || globalSearchTerm
-    ? rows.filter((row, index) => {
-        const document = searchDocuments[index] ?? "";
-        return (!localSearchTerm || document.includes(localSearchTerm)) &&
-          (!globalSearchTerm || document.includes(globalSearchTerm));
-      })
-    : rows;
+  $: filteredIndices = (localSearchTerm || globalSearchTerm)
+    ? (() => {
+        const out = [];
+        for (let index = 0; index < searchDocuments.length; index++) {
+          const document = searchDocuments[index] ?? "";
+          if ((!localSearchTerm || document.includes(localSearchTerm)) &&
+              (!globalSearchTerm || document.includes(globalSearchTerm))) {
+            out.push(index);
+          }
+        }
+        return out;
+      })()
+    : null;
+  $: filteredCount = filteredIndices ? filteredIndices.length : baseCount;
   $: if (containerWidth > 0 && fontsLoaded) {
-    rebuild(containerWidth, filteredRows, columns, visibleCount);
+    rebuild(containerWidth, columns, visibleCount, filteredIndices, rows, rowsKey, baseCount);
+  }
+
+  function rowAt(index) {
+    return typeof getRow === "function" ? getRow(index) : rows[index];
+  }
+
+  function searchTextFromRow(row) {
+    return (row || []).map((cell) => {
+      const value = typeof cell === "object" && cell !== null ? cell.value : cell;
+      const copy = typeof cell === "object" && cell !== null ? cell.copy : "";
+      return `${extractText(value)} ${copy ?? ""}`;
+    }).join(" ");
+  }
+
+  function buildSearchDocuments(sourceRows, count, getRowFn, getSearchDocumentFn, isFactory) {
+    if (isFactory) {
+      const docs = new Array(count);
+      for (let i = 0; i < count; i++) {
+        docs[i] = normalizeSearchText(
+          getSearchDocumentFn ? getSearchDocumentFn(i) : searchTextFromRow(getRowFn(i))
+        );
+      }
+      return docs;
+    }
+    return sourceRows.map((row) => normalizeSearchText(searchTextFromRow(row)));
   }
 
   // Metrics live outside Svelte's reactive graph. Pretext handles are opaque
@@ -391,14 +439,19 @@
     return rounded;
   }
 
-  function rebuild(width, nextRows, nextColumns, nextVisibleCount) {
+  function rebuild(width, nextColumns, nextVisibleCount, filteredIdx, sourceRows, sourceKey, count0) {
     if (!width || width <= 0) return;
 
     const m = getMetrics();
-    const count = Math.min(Math.max(0, nextVisibleCount | 0), nextRows.length);
+    const available = filteredIdx ? filteredIdx.length : count0;
+    const count = Math.min(Math.max(0, nextVisibleCount | 0), available);
+    // Cache identity: the filtered index list when searching (a fresh array
+    // per search computation, like the old filtered rows array), else the
+    // factory rowsKey token, else the rows array itself.
+    const cacheKey = filteredIdx || sourceKey || sourceRows;
 
-    if (m.rowsRef !== nextRows || m.columnsRef !== nextColumns) {
-      m.rowsRef = nextRows;
+    if (m.rowsRef !== cacheKey || m.columnsRef !== nextColumns) {
+      m.rowsRef = cacheKey;
       m.columnsRef = nextColumns;
       m.blocks = [];
       m.natural = nextColumns.map(() => 0);
@@ -409,7 +462,7 @@
     }
 
     for (let i = m.blocks.length; i < count; i++) {
-      const row = nextRows[i] ?? [];
+      const row = rowAt(filteredIdx ? filteredIdx[i] : i) ?? [];
       m.blocks[i] = row.map((cell, ci) => buildCell(cell, nextColumns[ci]));
     }
 
@@ -507,11 +560,16 @@
     visibleEnd = end;
     topSpacer = m.offsets[start];
     bottomSpacer = m.offsets[count] - m.offsets[end];
-    visibleRows = filteredRows.slice(start, end).map((row, i) => ({
-      row: wrapRow(row),
-      index: start + i,
-      height: m.heights[start + i],
-    }));
+    const windowRows = new Array(end - start);
+    for (let k = start; k < end; k++) {
+      const idx = filteredIndices ? filteredIndices[k] : k;
+      windowRows[k - start] = {
+        row: wrapRow(rowAt(idx) ?? []),
+        index: k,
+        height: m.heights[k],
+      };
+    }
+    visibleRows = windowRows;
   }
 
   function scheduleWindow() {
@@ -523,11 +581,16 @@
   }
 
   function showMore() {
-    visibleCount = Math.min(visibleCount + increment, filteredRows.length);
+    visibleCount = Math.min(visibleCount + increment, filteredCount);
   }
 
   function showAll() {
-    visibleCount = filteredRows.length;
+    // Expand in doubling chunks (min 1000 rows) rather than materializing
+    // every row's measurements at once on giant datasets. Measured blocks
+    // are cached incrementally, so each click extends by roughly the
+    // current count and reaching even 200k rows takes ~8 clicks.
+    const chunk = Math.max(1000, visibleCount);
+    visibleCount = Math.min(filteredCount, visibleCount + chunk);
   }
 
   function collapse() {
@@ -603,8 +666,9 @@
 
   onMount(() => {
     containerWidth = rootEl?.clientWidth || rootEl?.getBoundingClientRect().width || 0;
-    const sample = (rows ?? [])
-      .slice(0, 30)
+    const sampleRows = [];
+    for (let i = 0; i < Math.min(30, baseCount); i++) sampleRows.push(rowAt(i) ?? []);
+    const sample = sampleRows
       .map((row) => row.map((cell) => (typeof cell === "object" ? cell.value : cell)).join(" "))
       .join(" ")
       .replace(/<[^>]*>/g, " ")
@@ -661,7 +725,7 @@
     {/if}
     <div class="flex shrink-0 items-center gap-1.5">
       {#if searchQuery.trim() || globalSearch.trim()}
-        <span class="text-xs text-gray-500 dark:text-gray-400">{filteredRows.length} matches</span>
+        <span class="text-xs text-gray-500 dark:text-gray-400">{filteredCount} matches</span>
       {/if}
       <button
         type="button"
@@ -820,14 +884,14 @@
       </span>
     {:else}
       <span class="text-sm text-gray-600 dark:text-gray-400">
-        showing {Math.min(visibleCount, filteredRows.length)}/{filteredRows.length} rows{#if showAllTimeInFooter}<span class="text-gray-400 dark:text-gray-500 tabular-nums"> (of {formatLargeNumber(allTimeCount)})</span>{/if}{#if isFiltered}<span class="text-gray-400 dark:text-gray-500" title={filterTitle || undefined}> · {filterLabel}</span>{/if}
+        showing {Math.min(visibleCount, filteredCount)}/{filteredCount} rows{#if showAllTimeInFooter}<span class="text-gray-400 dark:text-gray-500 tabular-nums"> (of {formatLargeNumber(allTimeCount)})</span>{/if}{#if isFiltered}<span class="text-gray-400 dark:text-gray-500" title={filterTitle || undefined}> · {filterLabel}</span>{/if}
       </span>
     {/if}
 
     <!-- Conditionally show More/Collapse -->
-    {#if filteredRows.length > defaultRows}
+    {#if filteredCount > defaultRows}
       <!-- Show More Button -->
-      {#if visibleCount < filteredRows.length}
+      {#if visibleCount < filteredCount}
         <button
           on:click={showMore}
           aria-label="Show More"
@@ -839,7 +903,7 @@
         </button>
       {/if}
       <!-- Show All Button -->
-      {#if visibleCount + defaultRows < filteredRows.length}
+      {#if visibleCount + defaultRows < filteredCount}
         <button
           on:click={showAll}
           aria-label="Show All"

@@ -7,16 +7,17 @@ import {
   formatLargeNumber,
   normalizeName,
   canonicalizeName,
-} from "./settingsUtils";
-import { useSettings } from "./settingsStore";
-import { createVersionedStorage } from "./storageUtils";
+} from "./settingsUtils.js";
+import { useSettings } from "./settingsStore.js";
+import { createVersionedStorage } from "./storageUtils.js";
+import { nationTradesBucket, cardTradesBucket } from "./tradeCache.js";
 import { findRollingAverageAt, pickRandomSeason, roundAvg } from "./tradePlotUtils.js";
 import {
   findPuppetmaster,
   isNationCurrent,
   puppetMasterCache,
   masterToPuppetsCache,
-} from "./sheetFetch";
+} from "./sheetFetch.js";
 
 export function tallyCounts(trades, roleKey, isTrade, context) {
   const tally = {};
@@ -115,94 +116,82 @@ export function setQueryParam(name, value) {
   history.replaceState({}, "", newUrl);
 }
 
-// Fetch data from the API
-export async function fetchData(role, nationId, forceRefresh = false) {
-  const canonicalNationId = canonicalizeName(nationId);
-  const cacheKey = `unsmurf_cache_${role}_${canonicalNationId}`;
-  const CACHE_DURATION = 6 * 60 * 60 * 1000; // 6 hours
-
-  if (!forceRefresh) {
-    const cached = localStorage.getItem(cacheKey);
-    if (cached) {
-      try {
-        const parsed = JSON.parse(cached);
-        if (Date.now() - parsed.timestamp < CACHE_DURATION) {
-          return { trades: parsed.data, cacheTime: parsed.timestamp };
-        }
-      } catch (e) {
-        console.error("Error parsing cache", e);
-      }
-    }
+// Trade history is append-only, so both fetchers below go through the
+// IndexedDB trade buckets (see tradeCache.js): compressed persistence with
+// per-namespace budgets, stale-while-revalidate serving, and `sincetime`
+// delta sync instead of re-downloading full history once stale. Manual
+// refresh (`forceRefresh`) is incremental too (wide-overlap delta); pass
+// `options.fullRefresh` for an authoritative full fetch. The returned
+// shape stays backward compatible ({ trades, cacheTime }) and additionally
+// exposes `source`/`stale` and, when a stale entry is served, invokes
+// `options.onUpdate(freshResult)` once background revalidation lands.
+async function fetchTradesArray(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Failed to fetch trades (${response.status})`);
+  const data = await response.json();
+  if (!Array.isArray(data?.trades)) {
+    throw new Error("Unexpected trades response: missing trades array");
   }
+  return data.trades;
+}
 
-  const url = `https://maki.kractero.com/api/trades?limit=-1&${role}=${canonicalNationId}&category=All&sortval=Timestamp&sortorder=Desc`;
+function tradeFetchResult(result) {
+  return {
+    trades: result.value,
+    cacheTime: result.fetchedAt,
+    source: result.source,
+    stale: result.stale,
+    error: result.error || null,
+    revalidated: result.revalidated,
+  };
+}
+
+function adaptTradeOnUpdate(options) {
+  if (!options?.onUpdate) return undefined;
+  return (res) =>
+    options.onUpdate({
+      trades: res.value,
+      cacheTime: res.fetchedAt,
+      source: res.mode === "delta" ? "cache-delta" : "network",
+      stale: false,
+      error: null,
+    });
+}
+
+// Fetch data from the API
+export async function fetchData(role, nationId, forceRefresh = false, options = {}) {
+  const canonicalNationId = canonicalizeName(nationId);
+  const baseUrl = `https://maki.kractero.com/api/trades?limit=-1&${role}=${canonicalNationId}&category=All&sortval=Timestamp&sortorder=Desc`;
   try {
-    const response = await fetch(url);
-    if (!response.ok) {
-      console.error(`Failed to fetch ${role} data:`, response.status);
-      return { trades: [], cacheTime: null };
-    }
-    const data = await response.json();
-    const trades = data.trades || [];
-
-    try {
-      localStorage.setItem(
-        cacheKey,
-        JSON.stringify({ timestamp: Date.now(), data: trades })
-      );
-    } catch (e) {
-      console.error("Failed to save to localStorage", e);
-    }
-
-    return { trades, cacheTime: Date.now() };
+    const result = await nationTradesBucket.fetchThrough(`${role}:${canonicalNationId}`, {
+      forceRefresh,
+      fullRefresh: !!options.fullRefresh,
+      onUpdate: adaptTradeOnUpdate(options),
+      loadFull: () => fetchTradesArray(baseUrl),
+      loadDelta: (since) => fetchTradesArray(`${baseUrl}&sincetime=${encodeURIComponent(since)}`),
+    });
+    return tradeFetchResult(result);
   } catch (err) {
     console.error(`Error fetching ${role} data:`, err);
-    return { trades: [], cacheTime: null };
+    return { trades: [], cacheTime: null, source: "error", stale: false, error: err, revalidated: Promise.resolve(null) };
   }
 }
 
 // Fetch all trades for a single card (card_id + season) from the Maki API.
-export async function fetchCardData(cardId, season, forceRefresh = false) {
-  const cacheKey = `unsmurf_cache_card_${cardId}_${season}`;
-  const CACHE_DURATION = 6 * 60 * 60 * 1000; // 6 hours
-
-  if (!forceRefresh) {
-    const cached = localStorage.getItem(cacheKey);
-    if (cached) {
-      try {
-        const parsed = JSON.parse(cached);
-        if (Date.now() - parsed.timestamp < CACHE_DURATION) {
-          return { trades: parsed.data, cacheTime: parsed.timestamp };
-        }
-      } catch (e) {
-        console.error("Error parsing card cache", e);
-      }
-    }
-  }
-
-  const url = `https://maki.kractero.com/api/trades?limit=-1&cardid=${encodeURIComponent(cardId)}&season=${encodeURIComponent(season)}&category=All&sortval=Timestamp&sortorder=Desc`;
+export async function fetchCardData(cardId, season, forceRefresh = false, options = {}) {
+  const baseUrl = `https://maki.kractero.com/api/trades?limit=-1&cardid=${encodeURIComponent(cardId)}&season=${encodeURIComponent(season)}&category=All&sortval=Timestamp&sortorder=Desc`;
   try {
-    const response = await fetch(url);
-    if (!response.ok) {
-      console.error(`Failed to fetch card data:`, response.status);
-      return { trades: [], cacheTime: null };
-    }
-    const data = await response.json();
-    const trades = data.trades || [];
-
-    try {
-      localStorage.setItem(
-        cacheKey,
-        JSON.stringify({ timestamp: Date.now(), data: trades })
-      );
-    } catch (e) {
-      console.error("Failed to save card data to localStorage", e);
-    }
-
-    return { trades, cacheTime: Date.now() };
+    const result = await cardTradesBucket.fetchThrough(`${cardId}_${season}`, {
+      forceRefresh,
+      fullRefresh: !!options.fullRefresh,
+      onUpdate: adaptTradeOnUpdate(options),
+      loadFull: () => fetchTradesArray(baseUrl),
+      loadDelta: (since) => fetchTradesArray(`${baseUrl}&sincetime=${encodeURIComponent(since)}`),
+    });
+    return tradeFetchResult(result);
   } catch (err) {
-    console.error(`Error fetching card data:`, err);
-    return { trades: [], cacheTime: null };
+    console.error("Error fetching card data:", err);
+    return { trades: [], cacheTime: null, source: "error", stale: false, error: err, revalidated: Promise.resolve(null) };
   }
 }
 
@@ -395,15 +384,7 @@ export function makeGiftColumns(role) {
  * @param {boolean} includePrice - Whether to include the price column (only applies to trades).
  * @returns {Array} - An array of processed rows for the table.
  */
-export function makeRows(
-  records,
-  role,
-  filterCondition,
-  includePrice,
-  context,
-  includeCard = true
-) {
-  return records.filter(filterCondition).map((r) => {
+function buildTradeRow(r, role, includePrice, context, includeCard = true) {
     let cte = "";
     if (useSettings().showCTE) {
       cte = isNationCurrent(r[role]) ? "" : `<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>`;
@@ -500,8 +481,58 @@ export function makeRows(
       copy: formatted.replace(/<wbr\s*\/?>/gi, ""),
     });
 
-    return row;
-  });
+  return row;
+}
+
+export function makeRows(
+  records,
+  role,
+  filterCondition,
+  includePrice,
+  context,
+  includeCard = true
+) {
+  return records.filter(filterCondition).map((r) => buildTradeRow(r, role, includePrice, context, includeCard));
+}
+
+// Single-record builders for lazy row materialization in the detailed
+// tables (CollapsibleTable only builds rows it actually renders).
+export function makeTradeRow(record, role, context) {
+  return buildTradeRow(record, role, true, context, true);
+}
+
+export function makeGiftRow(record, role, context) {
+  return buildTradeRow(record, role, false, context, true);
+}
+
+function stripHtmlTags(html) {
+  return String(html ?? "").replace(/<[^>]*>/g, "");
+}
+
+/**
+ * Plain-text search document for a nation-view trade record, mirroring what
+ * the rendered row's text contained (partner, puppetmaster, card, price,
+ * formatted date) without building any HTML.
+ */
+export function tradeSearchText(record, role) {
+  if (!record) return "";
+  const settings = useSettings();
+  const partner = record[role] || "";
+  const master = settings.showPuppetmasters ? findPuppetmaster(partner || "N/A").master : "";
+  const { formatted } = formatDate(record.timestamp);
+  return [
+    partner,
+    master && master !== partner ? master : "",
+    record.card_name,
+    record.card_id,
+    record.season != null ? `S${record.season}` : "",
+    record.category,
+    record.price,
+    stripHtmlTags(formatPrice(record.price)),
+    formatted.replace(/<wbr\s*\/?>/gi, ""),
+  ]
+    .filter((part) => part !== "" && part != null)
+    .join(" ");
 }
 
 /**
@@ -601,8 +632,7 @@ function formatAvgPrice(value) {
   return String(Number(rounded.toFixed(2)));
 }
 
-export function makeCardPairRows(records, filterCondition, includePrice, context, includeAvg = false, avgSeries = null, compact = false) {
-  return records.filter(filterCondition).map((r) => {
+function buildCardPairRow(r, includePrice, context, includeAvg = false, avgSeries = null, compact = false) {
     const row = [buildNationCell(r.buyer, context), buildNationCell(r.seller, context)];
     const stackPriceAvg = includePrice && includeAvg && compact;
     const avg = includeAvg && includePrice ? findRollingAverageAt(avgSeries, r.timestamp) : null;
@@ -635,8 +665,44 @@ export function makeCardPairRows(records, filterCondition, includePrice, context
       onClick: toggleDateFormat,
       copy: formatted.replace(/<wbr\s*\/?>/gi, ""),
     });
-    return row;
-  });
+  return row;
+}
+
+export function makeCardPairRows(records, filterCondition, includePrice, context, includeAvg = false, avgSeries = null, compact = false) {
+  return records.filter(filterCondition).map((r) => buildCardPairRow(r, includePrice, context, includeAvg, avgSeries, compact));
+}
+
+// Single-record builders for lazy row materialization.
+export function makeCardPaidRow(record, context, avgSeries = null, compact = false) {
+  return buildCardPairRow(record, true, context, true, avgSeries, compact);
+}
+
+export function makeCardGiftPairRow(record, context, avgSeries = null) {
+  return buildCardPairRow(record, false, context, false, avgSeries);
+}
+
+/** Plain-text search document for a card-view trade record (no HTML built). */
+export function cardTradeSearchText(record, avgSeries = null) {
+  if (!record) return "";
+  const settings = useSettings();
+  const masterOf = (name) =>
+    settings.showPuppetmasters ? findPuppetmaster(name || "N/A").master : "";
+  const { formatted } = formatDate(record.timestamp);
+  const avg =
+    avgSeries != null && record.price !== 0 ? findRollingAverageAt(avgSeries, record.timestamp) : null;
+  return [
+    record.buyer,
+    masterOf(record.buyer),
+    record.seller,
+    masterOf(record.seller),
+    record.price,
+    stripHtmlTags(formatPrice(record.price)),
+    avg != null ? formatAvgPrice(avg) : "",
+    avg != null ? stripHtmlTags(formatPrice(roundAvg(avg))) : "",
+    formatted.replace(/<wbr\s*\/?>/gi, ""),
+  ]
+    .filter((part) => part !== "" && part != null)
+    .join(" ");
 }
 
 export function makeCardPaidRows(records, context, avgSeries = null, compact = false) {
@@ -672,7 +738,10 @@ function resolveGroupKey(rawName) {
  *   "trades" correlates paid trades (price !== 0)
  * @returns {{
  *   groups: string[],            // sorted display groups (row/col order)
- *   matrix: number[][],          // matrix[rowSender][colReceiver] = count
+ *   matrix: null,                // dense matrix intentionally omitted: with
+ *                                // tens of thousands of distinct partners it
+ *                                // would be billions of cells — edges are the
+ *                                // sparse source of truth (see GiftFlow)
  *   totals: { sent: number[], received: number[], total: number },
  *   edges: Array<{ from: string, to: string, count: number, external: boolean }>
  * }}
@@ -698,7 +767,6 @@ export function buildGiftFlow(records, mode = "gifts") {
 
   const groups = Array.from(groupSet).sort((a, b) => a.localeCompare(b));
   const index = new Map(groups.map((g, i) => [g, i]));
-  const matrix = groups.map(() => new Array(groups.length).fill(0));
   const sent = new Array(groups.length).fill(0);
   const received = new Array(groups.length).fill(0);
   const edges = [];
@@ -708,7 +776,6 @@ export function buildGiftFlow(records, mode = "gifts") {
     const [from, to] = key.split("\u0000");
     const i = index.get(from);
     const j = index.get(to);
-    matrix[i][j] += count;
     sent[i] += count;
     received[j] += count;
     if (from === to) intraTotal += count;
@@ -716,7 +783,7 @@ export function buildGiftFlow(records, mode = "gifts") {
   }
 
   edges.sort((a, b) => b.count - a.count);
-  return { groups, matrix, totals: { sent, received, total }, edges, intraTotal };
+  return { groups, matrix: null, totals: { sent, received, total }, edges, intraTotal };
 }
 
 /**

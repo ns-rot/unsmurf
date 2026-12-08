@@ -1,4 +1,5 @@
 <script>
+  import { onMount } from 'svelte';
   import CardPairTable from './CardPairTable.svelte';
   import { settingsStore } from './settingsStore';
 
@@ -14,14 +15,35 @@
 
   export let globalSearch = "";
 
+  // Row HTML depends on theme only through the midnight pill; key on the
+  // derived boolean (tracking OS theme for `system`) instead of raw theme
+  // so plain light/dark switches don't remount and rebuild every table.
+  let systemDark = typeof window !== "undefined" && window.matchMedia
+    ? window.matchMedia("(prefers-color-scheme: dark)").matches
+    : false;
+  let mediaQuery = null;
+  let mediaListener = null;
+  onMount(() => {
+    if (typeof window !== "undefined" && window.matchMedia) {
+      mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+      systemDark = mediaQuery.matches;
+      mediaListener = (e) => { systemDark = e.matches; };
+      mediaQuery.addEventListener("change", mediaListener);
+    }
+    return () => {
+      if (mediaQuery && mediaListener) mediaQuery.removeEventListener("change", mediaListener);
+    };
+  });
+  $: midnightActive = $settingsStore.midnightMode &&
+    ($settingsStore.theme === "dark" || ($settingsStore.theme === "system" && systemDark));
+
   $: tableSettingsKey = [
     $settingsStore.dataFetched,
     $settingsStore.showCTE,
     $settingsStore.showPuppetmasters,
     $settingsStore.redEpics,
     $settingsStore.rainbowLegs,
-    $settingsStore.theme,
-    $settingsStore.midnightMode,
+    midnightActive,
     $settingsStore.linkTypeDetailedSent,
     $settingsStore.linkTypeDetailedReceived,
     $settingsStore.enableCTELink,

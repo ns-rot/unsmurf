@@ -1,7 +1,7 @@
 // settingsUtils.js
 
 import { get } from 'svelte/store';
-import { settingsStore, useSettings } from './settingsStore';
+import { settingsStore, useSettings } from './settingsStore.js';
 import { createNaturalCompare, naturalCompare, classicNaturalCompare } from './contextAwareSort.js';
 import { formatRelativeDuration } from './tradePlotUtils.js';
 
