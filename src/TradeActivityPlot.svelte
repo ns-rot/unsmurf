@@ -13,6 +13,8 @@
     computeDotRadius,
     computeDotAlpha,
     niceCeil,
+    getSeasonReleaseMarkers,
+    getSeasonReleaseTs,
   } from "./tradePlotUtils.js";
 
   export let loading = false;
@@ -28,6 +30,9 @@
   export let rollingAverage = null;
   export let showBackgroundSeries = true;
   export let avgPriceMode = false;
+  // Season of the card being viewed (card page only); when set, subsequent
+  // season releases are marked on the plots. Null on the nation page.
+  export let cardSeason = null;
 
   const SIZE_KEY_COUNTS = [1, 10, 100];
 
@@ -130,9 +135,22 @@
     resolvePartnerGroup,
   });
 
+  // The rolling average graphs at rarity junk values before it becomes
+  // calculable; those values must be inside the paid Y domain or the flat
+  // junk-value segment falls below the plot and is clipped away.
+  $: rollingMinPaid = (() => {
+    if (!rollingAverage || rollingAverage.length === 0) return null;
+    let m = null;
+    for (let i = 0; i < rollingAverage.length; i++) {
+      const v = rollingAverage[i]?.avgPrice;
+      if (Number.isFinite(v) && (m == null || v < m)) m = v;
+    }
+    return m;
+  })();
+
   $: sharedLogPaidYConfig = {
     hasPaid: outboundAgg.paidTotal > 0 || inboundAgg.paidTotal > 0,
-    minPaid: pickMin(outboundAgg.minPaid, inboundAgg.minPaid),
+    minPaid: pickMin(pickMin(outboundAgg.minPaid, inboundAgg.minPaid), rollingMinPaid),
     maxPaid: pickMax(outboundAgg.maxPaid, inboundAgg.maxPaid),
     linearCap: null,
   };
@@ -140,7 +158,7 @@
   $: outboundPaidYConfig = scaleMode === "linear"
     ? {
         hasPaid: outboundAgg.paidTotal > 0,
-        minPaid: outboundAgg.minPaid,
+        minPaid: pickMin(outboundAgg.minPaid, rollingMinPaid),
         maxPaid: outboundAgg.maxPaid,
         linearCap: outboundAgg.linearCap,
       }
@@ -149,11 +167,22 @@
   $: inboundPaidYConfig = scaleMode === "linear"
     ? {
         hasPaid: inboundAgg.paidTotal > 0,
-        minPaid: inboundAgg.minPaid,
+        minPaid: pickMin(inboundAgg.minPaid, rollingMinPaid),
         maxPaid: inboundAgg.maxPaid,
         linearCap: inboundAgg.linearCap,
       }
     : sharedLogPaidYConfig;
+
+  $: seasonMarkers = getSeasonReleaseMarkers(cardSeason);
+  // Pinch bounds may reach back to the season launch, not just the first
+  // visible trade, so zooming out to the start of the card includes it.
+  $: seasonLaunchTs = getSeasonReleaseTs(cardSeason);
+  $: plotDataMinTs = (() => {
+    if (prepared.minTs == null) return prepared.minTs;
+    return seasonLaunchTs != null && seasonLaunchTs < prepared.minTs
+      ? seasonLaunchTs
+      : prepared.minTs;
+  })();
 
   $: showGiftsStrip = outboundAgg.giftTotal > 0 || inboundAgg.giftTotal > 0;
   $: showBankStrip = outboundAgg.bankCount > 0 || inboundAgg.bankCount > 0;
@@ -211,7 +240,7 @@
           paidValue={outboundAgg.paidValue}
           giftTotal={outboundAgg.giftTotal}
           bankValue={outboundAgg.bankValue}
-          dataMinTs={prepared.minTs}
+          dataMinTs={plotDataMinTs}
           dataMaxTs={prepared.maxTs}
           {xMin}
           {xMax}
@@ -235,6 +264,7 @@
           {rollingAverage}
           {showBackgroundSeries}
           {avgPriceMode}
+          {seasonMarkers}
         />
       {/if}
 
@@ -250,7 +280,7 @@
           paidValue={inboundAgg.paidValue}
           giftTotal={inboundAgg.giftTotal}
           bankValue={inboundAgg.bankValue}
-          dataMinTs={prepared.minTs}
+          dataMinTs={plotDataMinTs}
           dataMaxTs={prepared.maxTs}
           {xMin}
           {xMax}
@@ -274,6 +304,7 @@
           {rollingAverage}
           {showBackgroundSeries}
           {avgPriceMode}
+          {seasonMarkers}
         />
       {/if}
     </div>

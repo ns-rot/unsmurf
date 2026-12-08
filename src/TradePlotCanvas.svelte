@@ -54,6 +54,7 @@
   export let showHeaders = true;
   export let showBackgroundSeries = true;
   export let avgPriceMode = false;
+  export let seasonMarkers = [];
 
   const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -168,10 +169,23 @@
     const out = new Array(rollingAverage.length);
     for (let i = 0; i < rollingAverage.length; i++) {
       const p = rollingAverage[i];
-      out[i] = { x: displayXScale.toX(p.timeCenter), y: paidYScale.toY(p.avgPrice) };
+      // Clamp to the paid area so out-of-domain values (e.g. junk values
+      // below the price domain) still draw along the nearest edge instead
+      // of being clipped away entirely.
+      const y = Math.min(paidBottom, Math.max(paidTop, paidYScale.toY(p.avgPrice)));
+      out[i] = { x: displayXScale.toX(p.timeCenter), y };
     }
     return out;
   })();
+
+  // Season-release markers projected onto the display scale (follows pinch
+  // previews); those outside the visible window are dropped.
+  $: projectedMarkers = (seasonMarkers ?? [])
+    .map((m) => ({ ...m, x: displayXScale.toX(m.ts) }))
+    // 1px tolerance for float rounding at the plot edges, then clamp onto
+    // the edge so a marker exactly on the boundary still draws.
+    .filter((m) => Number.isFinite(m.x) && m.x >= plotLeft - 1 && m.x <= plotRight + 1)
+    .map((m) => ({ ...m, x: Math.min(plotRight, Math.max(plotLeft, m.x)) }));
 
   $: activeBucket = hoveredBucket || pinnedBucket;
   $: activePeriodPoint = activeBucket?.kind === "paid"
@@ -1181,6 +1195,27 @@
         on:dblclick={handleCanvasDoubleClick}
         class="touch-pan-y absolute inset-0 w-full h-full {hoveredBucket ? 'cursor-pointer' : 'cursor-crosshair'}"
       ></canvas>
+
+      <!-- Season release markers, drawn above the canvas -->
+      {#if projectedMarkers.length > 0}
+        <svg
+          class="absolute inset-0 w-full h-full pointer-events-none"
+          viewBox={`0 0 ${containerWidth} ${chartHeight}`}
+          aria-hidden="true"
+        >
+          {#each projectedMarkers as marker (marker.ts)}
+            <line
+              x1={marker.x}
+              y1={paidTop}
+              x2={marker.x}
+              y2={lowestBottom}
+              stroke={isDark ? "rgba(156, 163, 175, 0.7)" : "rgba(107, 114, 128, 0.6)"}
+              stroke-width="1.25"
+              stroke-dasharray="4 3"
+            />
+          {/each}
+        </svg>
+      {/if}
 
       {#if pinchPreviewWindow}
         <div class="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 z-20 px-2.5 py-0.5 rounded-full text-[11px] font-medium tabular-nums shadow-sm bg-white/95 dark:bg-gray-900/95 midnight:!bg-black/95 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 whitespace-nowrap">

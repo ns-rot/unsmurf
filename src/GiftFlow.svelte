@@ -14,9 +14,13 @@
   // "gifts" | "trades" — only affects wording.
   export let mode = "gifts";
 
+  // Rank-assigned categorical palette (10 = MAX_NODES). Two lightness tiers keep
+  // every pair distinguishable under protan/deuteran/tritan simulation (worst
+  // pair ΔE ≈ 18–21) while staying ≥ ~2.8:1 on both card backgrounds. Labels use
+  // neutral ink with a colour swatch, so text contrast never depends on these.
   const PALETTE = [
-    "#3B82F6", "#10B981", "#F59E0B", "#8B5CF6", "#EF4444", "#14B8A6",
-    "#EC4899", "#F97316", "#06B6D4", "#84CC16", "#A855F7", "#F43F5E",
+    "#D87845", "#BE78D1", "#2F97EA", "#407A1F", "#1E8095",
+    "#905C7B", "#8A87E8", "#86681B", "#E5689D", "#197C4B",
   ];
   const MAX_NODES = 10;
 
@@ -183,14 +187,24 @@
       }
     }
     return items.map((it) => {
-      const x = it.right ? W - 12 - LABEL_ROOM : 12 + LABEL_ROOM;
+      // Reserve room between the text and the ring for the colour swatch
+      // (swatch + gap + leader margin) so wrapped text never runs under it.
+      const sw = fontSize * 0.9;
+      const gap = fontSize * 0.45;
+      const reserve = sw + gap + 7;
+      const textRoom = Math.max(0, LABEL_ROOM - reserve);
+      const x = it.right ? W - 12 - textRoom : 12 + textRoom;
+      const swX = it.right ? x - gap - sw : x + gap;
       const from = polar(it.mid, R_RING1 + 2);
-      const to = { x: it.right ? x - 7 : x + 7, y: it.y };
+      const to = { x: it.right ? swX - 7 : swX + sw + 7, y: it.y };
       return {
         x,
         y: it.y,
         anchor: it.right ? "start" : "end",
         line: `M ${f2(from)} L ${f2(to)}`,
+        swX,
+        swY: it.y - sw / 2,
+        swSize: sw,
       };
     });
   }
@@ -366,7 +380,7 @@
   $: labelFont = compact || wrapW <= 0
     ? LABEL_FONT
     : Math.min(26, Math.max(LABEL_FONT, (12 * W) / wrapW));
-  $: labelChars = Math.max(8, Math.min(24, Math.floor(LABEL_ROOM / (labelFont * 0.56))));
+  $: labelChars = Math.max(8, Math.min(24, Math.floor(Math.max(0, LABEL_ROOM - (labelFont * 1.35 + 7)) / (labelFont * 0.56))));
   $: labelLines = model && !compact
     ? model.nodes.map((nd) => wrapName(nd.label, Math.max(8, labelChars - (nd.isCte ? 2 : 0))))
     : [];
@@ -397,6 +411,15 @@
   $: activeNode = model && hoverNode != null ? model.nodes[hoverNode] : null;
   $: activePairs = activeNode && !hoverRibbon ? pairsFor(model, activeNode.gi, includeSelf) : null;
   $: focusGi = hoverRibbon ? null : activeNode ? activeNode.gi : null;
+
+  // Dark or white ink, whichever contrasts better on the given palette colour
+  // (used for the count printed on own-nation petals).
+  function inkOn(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    const lin = (v) => { const c = v / 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    const lum = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+    return lum > 0.22 ? "#111827" : "#FFFFFF";
+  }
 
   function ribbonOpacity(r, focus, hr) {
     if (hr) return r === hr ? 0.9 : 0.06;
@@ -475,6 +498,9 @@
             <pattern id={`${uid}-hatch`} width="5" height="5" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
               <line x1="0" y1="0" x2="0" y2="5" stroke="#000" stroke-opacity="0.35" stroke-width="2.2" />
             </pattern>
+            <pattern id={`${uid}-hatchDark`} width="5" height="5" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+              <line x1="0" y1="0" x2="0" y2="5" stroke="#fff" stroke-opacity="0.45" stroke-width="2.2" />
+            </pattern>
           </defs>
 
           <!-- Between-player ribbons (stroke = card background for separation) -->
@@ -508,7 +534,7 @@
               on:mouseleave={() => { if (hoverRibbon === r) hoverRibbon = null; }}
             ></path>
             {#if op > 0.8 && r.petal.roomy}
-              <text x={r.petal.lx} y={r.petal.ly} text-anchor="middle" dominant-baseline="central" font-size="11" font-weight="700" fill="#fff" class="font-sans select-none pointer-events-none tabular-nums">
+              <text x={r.petal.lx} y={r.petal.ly} text-anchor="middle" dominant-baseline="central" font-size="11" font-weight="700" fill={inkOn(r.colorFrom)} class="font-sans select-none pointer-events-none tabular-nums">
                 {r.count}
               </text>
             {/if}
@@ -531,26 +557,27 @@
               {#if nd.endRecv > nd.startRecv}
                 <g opacity={lit ? 1 : 0.3} class="transition-opacity duration-150">
                   <path d={sectorPath(nd.startRecv, nd.endRecv, R_RING0, R_RING1)} fill={nd.color} fill-opacity="0.5"></path>
-                  <path d={sectorPath(nd.startRecv, nd.endRecv, R_RING0, R_RING1)} fill={`url(#${uid}-hatch)`}></path>
+                  <path d={sectorPath(nd.startRecv, nd.endRecv, R_RING0, R_RING1)} fill={`url(#${uid}-hatch)`} class="dark:hidden"></path>
+                  <path d={sectorPath(nd.startRecv, nd.endRecv, R_RING0, R_RING1)} fill={`url(#${uid}-hatchDark)`} class="hidden dark:block"></path>
                 </g>
               {/if}
               {#if !compact}
                 <path d={labels[k].line} fill="none" stroke={nd.color} stroke-width="1" stroke-opacity={lit ? 0.7 : 0.25}></path>
+                <rect x={labels[k].swX} y={labels[k].swY} width={labels[k].swSize} height={labels[k].swSize} rx={labels[k].swSize * 0.28} fill={nd.color} opacity={lit ? 1 : 0.4} class="transition-opacity duration-150"></rect>
                 <text
                   x={labels[k].x}
                   y={labels[k].y}
                   text-anchor={labels[k].anchor}
                   dominant-baseline="central"
-                  fill={nd.color}
                   font-size={labelFont}
                   font-weight={focusGi === nd.gi ? 700 : 600}
-                  opacity={lit ? 1 : 0.4}
-                  class="font-sans select-none transition-opacity duration-150"
+                  opacity={lit ? 1 : 0.6}
+                  class="fill-gray-900 dark:fill-gray-100 font-sans select-none transition-opacity duration-150"
                 >
                   <title>{uncanonicalizeName(nd.label)}</title>
                   {#each labelLines[k] as line, i}
                     <tspan x={labels[k].x} dy={i === 0 && labelLines[k].length > 1 ? -labelFont * 0.55 * (labelLines[k].length - 1) : i > 0 ? labelFont * 1.1 : 0}>
-                      {#if i === 0 && nd.isCte}<tspan fill="#dc2626">&#xe000;&#x2009;</tspan>{/if}{line}
+                      {#if i === 0 && nd.isCte}<tspan class="fill-red-600 dark:fill-red-400">&#xe000;&#x2009;</tspan>{/if}{line}
                     </tspan>
                   {/each}
                 </text>
@@ -642,10 +669,9 @@
               type="button"
               aria-pressed={hoverNode === k}
               on:click={() => { hoverNode = hoverNode === k ? null : k; hoverRibbon = null; }}
-              class="flex min-w-0 items-start gap-1.5 rounded px-1 py-0.5 text-left text-sm font-semibold leading-snug transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 {hoverNode === k ? 'bg-gray-100 dark:bg-gray-700/70' : ''}"
-              style={`color:${nd.color}`}
+              class="flex min-w-0 items-start gap-1.5 rounded px-1 py-0.5 text-left text-sm font-semibold leading-snug text-gray-900 dark:text-gray-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 {hoverNode === k ? 'bg-gray-100 dark:bg-gray-700/70' : ''}"
             >
-              <span class="mt-1.5 size-2 shrink-0 rounded-full" style={`background:${nd.color}`}></span>
+              <span class="mt-1 size-3 shrink-0 rounded-[4px]" style={`background:${nd.color}`} aria-hidden="true"></span>
               <span class="min-w-0 break-words">
                 {#if nd.isCte}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
                 {uncanonicalizeName(nd.label)}

@@ -24,12 +24,83 @@ export const RARITY_LABELS = {
   L: "Legendary",
 };
 
+// Junk (floor) price per rarity, used to pad the rolling average at the
+// start of a card's history where fewer than `windowTrades` trades exist yet.
+export const RARITY_JUNK_PRICES = {
+  C: 0.01,
+  U: 0.05,
+  R: 0.1,
+  UR: 0.2,
+  E: 0.5,
+  L: 1,
+};
+
 export const RANGE_STEPS = [
   { id: "28d", label: "28D", days: 28 },
   { id: "3m", label: "3M", days: 90 },
   { id: "1y", label: "1Y", days: 365 },
   { id: "all", label: "All", days: null },
 ];
+
+// Season release dates as local-midnight Unix seconds, matching the plot's
+// local-time calendar buckets and axis ticks.
+function seasonReleaseTs(year, monthIndex, day) {
+  return Math.floor(new Date(year, monthIndex, day).getTime() / 1000);
+}
+
+export const SEASON_RELEASES = [
+  { season: 1, ts: seasonReleaseTs(2018, 3, 1), label: "Season 1" },
+  { season: 2, ts: seasonReleaseTs(2019, 10, 28), label: "Season 2" },
+  { season: 3, ts: seasonReleaseTs(2022, 10, 12), label: "Season 3" },
+  { season: 4, ts: seasonReleaseTs(2024, 11, 31), label: "Season 4" },
+];
+
+// Season 1 exception: cards became a regular feature on 21 Dec 2018.
+export const SEASON_ONE_REGULAR_MARKER = {
+  season: 1,
+  ts: seasonReleaseTs(2018, 11, 21),
+  label: "Cards regular",
+};
+
+/**
+ * Release markers to show on a card's trade history: the card's own season
+ * release onward (every subsequent season too), plus the Season 1
+ * regular-cards mark.
+ * @param {number|string} cardSeason
+ * @returns {Array<{ season: number, ts: number, label: string }>} chronological
+ */
+export function getSeasonReleaseMarkers(cardSeason) {
+  const season = Number(cardSeason);
+  if (!Number.isInteger(season) || season < 1) return [];
+  const markers = SEASON_RELEASES.filter((m) => m.season >= season);
+  if (season === 1) markers.push(SEASON_ONE_REGULAR_MARKER);
+  return markers.sort((a, b) => a.ts - b.ts);
+}
+
+/**
+ * Release timestamp of the given card season, or null when unknown.
+ * @param {number|string} cardSeason
+ * @returns {number|null}
+ */
+export function getSeasonReleaseTs(cardSeason) {
+  const season = Number(cardSeason);
+  if (!Number.isInteger(season) || season < 1) return null;
+  return SEASON_RELEASES.find((m) => m.season === season)?.ts ?? null;
+}
+
+/**
+ * The `all` zoom window for a card page: from the card's season release
+ * date to the present (`nowTs`). Falls back to null (full data extent)
+ * when the season or its release date is unknown.
+ * @param {number|string} cardSeason
+ * @param {number} nowTs
+ * @returns {[number, number]|null}
+ */
+export function getAllRangeWindow(cardSeason, nowTs) {
+  const start = getSeasonReleaseTs(cardSeason);
+  if (start == null || !Number.isFinite(nowTs) || nowTs <= start) return null;
+  return [start, nowTs];
+}
 
 export const PERIOD_LADDER = [
   { id: "1s", sec: 1 },
@@ -1520,27 +1591,36 @@ export function buildVolumeValueSeries(buckets, period, domainMin, domainMax) {
  * Build a rolling average of the paid selling price over a fixed number of
  * trades. Each output point averages the `windowTrades` trades centred on a
  * sampled trade (so a busy period averages a short span of time, a sparse
- * period a longer one).
- * @param {Array<object>} records - raw trade records (with `timestamp`, `price`)
+ * period a longer one). Until the centred window holds a full complement of
+ * real trades (the start of history), the average is not yet calculable, so
+ * the graph sits at the sampled trade's rarity junk value (see
+ * RARITY_JUNK_PRICES) instead of borrowing future trades. At the end of
+ * history the window shifts back onto real trades.
+ * @param {Array<object>} records - raw trade records (with `timestamp`, `price`, `category`)
  * @param {number} [windowTrades] - number of trades in the averaging window
  * @param {number} [maxPoints] - cap on output points (keeps redraws cheap)
+ * @param {number|null} [extendToTs] - when after the last trade, append a final
+ *   point carrying the last average forward to this timestamp (e.g. present)
+ * @param {number|null} [seasonLaunchTs] - season release timestamp; when it
+ *   precedes the first trade and the average starts out not yet calculable, a
+ *   junk-value point is prepended there so the flat segment begins at launch
  * @returns {Array<{ timeCenter: number, avgPrice: number, count: number }>}
  */
-export function buildRollingAverage(records, windowTrades = 20, maxPoints = 240) {
+export function buildRollingAverage(records, windowTrades = 20, maxPoints = 240, extendToTs = null, seasonLaunchTs = null) {
   if (!Array.isArray(records) || records.length === 0) return [];
   const pts = [];
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
     const ts = r ? (typeof r.timestamp === "number" ? r.timestamp : r.ts) : NaN;
     if (r && typeof ts === "number" && Number.isFinite(ts) && r.price > 0) {
-      pts.push({ ts, price: r.price });
+      pts.push({ ts, price: r.price, rarity: normalizeRarity(r.category ?? r.rarity) });
     }
   }
   if (pts.length === 0) return [];
   pts.sort((a, b) => a.ts - b.ts);
 
   const n = pts.length;
-  const win = Math.max(1, Math.min(windowTrades, n));
+  const win = Math.max(1, windowTrades);
   const half = Math.floor(win / 2);
 
   const prefix = new Array(n + 1);
@@ -1549,19 +1629,45 @@ export function buildRollingAverage(records, windowTrades = 20, maxPoints = 240)
 
   const samples = Math.min(maxPoints, n);
   const out = [];
+  let firstWasPadded = false;
   for (let s = 0; s < samples; s++) {
     const idx = samples === 1 ? 0 : Math.round((s * (n - 1)) / (samples - 1));
     let lo = idx - half;
     let hi = lo + win;
-    if (lo < 0) { lo = 0; hi = Math.min(n, win); }
-    if (hi > n) { hi = n; lo = Math.max(0, n - win); }
-    const count = hi - lo;
+    if (hi > n) { hi = n; lo = n - win; }
+    const padCount = Math.max(0, -lo);
+    const aLo = Math.max(0, lo);
+    const aHi = Math.min(n, hi);
+    const actualCount = aHi - aLo;
+    const count = actualCount + padCount;
     if (count <= 0) continue;
+    const junk = RARITY_JUNK_PRICES[pts[idx].rarity] ?? RARITY_JUNK_PRICES.C;
+    if (out.length === 0) firstWasPadded = padCount > 0;
     out.push({
       timeCenter: pts[idx].ts,
-      avgPrice: (prefix[hi] - prefix[lo]) / count,
+      // Not yet calculable (window needs leading pads): graph at the junk
+      // value rather than blending it with the real trades available.
+      avgPrice: padCount > 0 ? junk : (prefix[aHi] - prefix[aLo]) / actualCount,
       count,
     });
+  }
+  if (
+    out.length > 0 &&
+    firstWasPadded &&
+    Number.isFinite(seasonLaunchTs) &&
+    seasonLaunchTs < out[0].timeCenter
+  ) {
+    out.unshift({
+      timeCenter: seasonLaunchTs,
+      avgPrice: RARITY_JUNK_PRICES[pts[0].rarity] ?? RARITY_JUNK_PRICES.C,
+      count: win,
+    });
+  }
+  if (out.length > 0 && Number.isFinite(extendToTs)) {
+    const last = out[out.length - 1];
+    if (extendToTs > last.timeCenter) {
+      out.push({ timeCenter: extendToTs, avgPrice: last.avgPrice, count: last.count });
+    }
   }
   return out;
 }

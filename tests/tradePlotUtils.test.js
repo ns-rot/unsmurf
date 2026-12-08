@@ -33,6 +33,10 @@ import {
   formatPeriodUnit,
   formatRelativeDuration,
   findHoveredBucket,
+  getSeasonReleaseMarkers,
+  getSeasonReleaseTs,
+  getAllRangeWindow,
+  buildRollingAverage,
 } from "../src/tradePlotUtils.js";
 
 function makeTrade(overrides = {}) {
@@ -66,6 +70,141 @@ test("getRarityPalette honors redEpics, rainbowLegs, dark, and midnight modes", 
   assert.equal(lightOrange.isRainbowLegendary, false);
   assert.equal(midnight.colors.U, "#00E676");
   assert.ok(midnight.rainbowStops.length >= 6);
+});
+
+test("getSeasonReleaseMarkers returns subsequent season releases plus the Season 1 regular-cards mark", () => {
+  const localTs = (y, m, d) => Math.floor(new Date(y, m, d).getTime() / 1000);
+  const labelsAndDates = (markers) =>
+    markers.map((m) => {
+      const date = new Date(m.ts * 1000);
+      return [m.label, date.getFullYear(), date.getMonth(), date.getDate(), date.getHours()];
+    });
+
+  // A Season 2 card gets its own season start (28 Nov 2019) plus Season 3
+  // (12 Nov 2022) and Season 4 (31 Dec 2024).
+  assert.deepEqual(labelsAndDates(getSeasonReleaseMarkers(2)), [
+    ["Season 2", 2019, 10, 28, 0],
+    ["Season 3", 2022, 10, 12, 0],
+    ["Season 4", 2024, 11, 31, 0],
+  ]);
+  assert.deepEqual(getSeasonReleaseMarkers("2"), getSeasonReleaseMarkers(2));
+
+  // Season 1 gets its own start (1 Apr 2018), the 21 Dec 2018 regular-cards
+  // mark, and every later season, in chronological order.
+  const s1 = getSeasonReleaseMarkers(1);
+  assert.deepEqual(labelsAndDates(s1), [
+    ["Season 1", 2018, 3, 1, 0],
+    ["Cards regular", 2018, 11, 21, 0],
+    ["Season 2", 2019, 10, 28, 0],
+    ["Season 3", 2022, 10, 12, 0],
+    ["Season 4", 2024, 11, 31, 0],
+  ]);
+  assert.equal(s1[1].ts, localTs(2018, 11, 21));
+
+  assert.deepEqual(getSeasonReleaseMarkers(3).map((m) => m.label), ["Season 3", "Season 4"]);
+  assert.deepEqual(getSeasonReleaseMarkers(4).map((m) => m.label), ["Season 4"]);
+  assert.deepEqual(getSeasonReleaseMarkers(5), []);
+  assert.deepEqual(getSeasonReleaseMarkers(""), []);
+  assert.deepEqual(getSeasonReleaseMarkers(null), []);
+  assert.deepEqual(getSeasonReleaseMarkers("abc"), []);
+  assert.deepEqual(getSeasonReleaseMarkers(0), []);
+});
+
+test("getSeasonReleaseTs and getAllRangeWindow span from season release to present", () => {
+  const localTs = (y, m, d) => Math.floor(new Date(y, m, d).getTime() / 1000);
+  assert.equal(getSeasonReleaseTs(1), localTs(2018, 3, 1));
+  assert.equal(getSeasonReleaseTs(2), localTs(2019, 10, 28));
+  assert.equal(getSeasonReleaseTs("3"), localTs(2022, 10, 12));
+  assert.equal(getSeasonReleaseTs(4), localTs(2024, 11, 31));
+  assert.equal(getSeasonReleaseTs(5), null);
+  assert.equal(getSeasonReleaseTs(""), null);
+  assert.equal(getSeasonReleaseTs(null), null);
+
+  const now = localTs(2026, 5, 15);
+  assert.deepEqual(getAllRangeWindow(2, now), [localTs(2019, 10, 28), now]);
+  assert.deepEqual(getAllRangeWindow("1", now), [localTs(2018, 3, 1), now]);
+  // Unknown season, or a present at/before the release, falls back to null.
+  assert.equal(getAllRangeWindow(9, now), null);
+  assert.equal(getAllRangeWindow("", now), null);
+  assert.equal(getAllRangeWindow(2, localTs(2019, 10, 28)), null);
+  assert.equal(getAllRangeWindow(2, NaN), null);
+});
+
+test("buildRollingAverage carries the last value forward to extendToTs", () => {
+  const records = [
+    { timestamp: 1000, price: 10 },
+    { timestamp: 2000, price: 20 },
+    { timestamp: 3000, price: 30 },
+    { timestamp: 4000, price: 40 },
+  ];
+  const plain = buildRollingAverage(records, 2);
+  assert.ok(plain.length >= 2);
+  assert.equal(plain[plain.length - 1].timeCenter, 4000);
+
+  const extended = buildRollingAverage(records, 2, 240, 9000);
+  assert.equal(extended.length, plain.length + 1);
+  const last = extended[extended.length - 1];
+  assert.equal(last.timeCenter, 9000);
+  assert.equal(last.avgPrice, plain[plain.length - 1].avgPrice);
+  assert.equal(last.count, plain[plain.length - 1].count);
+
+  // No extension when extendToTs is not after the last trade.
+  assert.deepEqual(buildRollingAverage(records, 2, 240, 4000), plain);
+  assert.deepEqual(buildRollingAverage(records, 2, 240, 3999), plain);
+  assert.deepEqual(buildRollingAverage(records, 2, 240, null), plain);
+  assert.deepEqual(buildRollingAverage([], 20, 240, 9000), []);
+  // Gifts (price 0) never seed the average.
+  assert.deepEqual(buildRollingAverage([{ timestamp: 5000, price: 0 }], 20, 240, 9000), []);
+});
+
+test("buildRollingAverage graphs at the rarity junk value until the average is calculable", () => {
+  const junk = { c: 0.01, u: 0.05, r: 0.1, ur: 0.2, e: 0.5, l: 1 };
+  const trades = (n, price, category, startTs = 100000) =>
+    Array.from({ length: n }, (_, i) => ({ timestamp: startTs + i * 1000, price, category }));
+
+  // 30 trades at price 100, window 20: samples before the centred window has
+  // a full complement of real trades (the first 10) sit flat at the junk
+  // value; from the 11th sample on the real average is calculable.
+  for (const [category, junkPrice] of Object.entries(junk)) {
+    const out = buildRollingAverage(trades(30, 100, category), 20);
+    assert.equal(out.length, 30);
+    for (let i = 0; i < 10; i++) assert.equal(out[i].avgPrice, junkPrice, `${category} sample ${i}`);
+    assert.equal(out[0].count, 20);
+    assert.equal(out[10].avgPrice, 100);
+    assert.equal(out[29].avgPrice, 100); // end window shifts back onto real trades, no junk
+  }
+
+  // Junk value follows the sampled trade's own rarity.
+  const mixed = trades(30, 100, "c");
+  mixed[0] = { ...mixed[0], category: "l" };
+  const mixedOut = buildRollingAverage(mixed, 20);
+  assert.equal(mixedOut[0].avgPrice, 1);
+  assert.equal(mixedOut[1].avgPrice, 0.01);
+
+  // Fewer trades than the window: never calculable, so the graph sits at the
+  // junk value throughout.
+  const few = buildRollingAverage(trades(4, 100, "l"), 20);
+  assert.equal(few.length, 4);
+  for (const p of few) assert.equal(p.avgPrice, 1);
+
+  // Missing/unknown category graphs at the common junk price.
+  assert.equal(buildRollingAverage(trades(30, 100, undefined), 20)[0].avgPrice, 0.01);
+
+  // Season launch before the first trade: a junk-value point is prepended
+  // there so the flat segment starts at launch.
+  const withLaunch = buildRollingAverage(trades(30, 100, "l"), 20, 240, null, 50000);
+  assert.equal(withLaunch.length, 31);
+  assert.deepEqual(
+    { t: withLaunch[0].timeCenter, v: withLaunch[0].avgPrice },
+    { t: 50000, v: 1 }
+  );
+  assert.equal(withLaunch[1].timeCenter, 100000);
+
+  // No prepend when launch is not before the first trade (or not given), and
+  // none when the average is calculable from the first sample (window of 1).
+  assert.equal(buildRollingAverage(trades(30, 100, "l"), 20, 240, null, 100000).length, 30);
+  assert.equal(buildRollingAverage(trades(30, 100, "l"), 20, 240, null, 200000).length, 30);
+  assert.equal(buildRollingAverage(trades(30, 100, "l"), 1, 240, null, 50000).length, 30);
 });
 
 test("NS time range helpers pick default, enforce span enablement, and anchor windows", () => {
@@ -506,6 +645,15 @@ test("createPaidYScale and findHoveredBucket handle edge cases and largest-first
   });
   assert.ok(yScale.toY(1000) < yScale.toY(10));
   assert.ok(yScale.toY(10) < yScale.toY(0.01));
+
+  // Junk values (e.g. Legendary JV = 1) must fall inside the plot when the
+  // domain minimum includes them; with a real-trades-only minimum they fall
+  // below the plot and would be clipped away.
+  const yJunk = createPaidYScale({ hasPaid: true, minPaid: 1, maxPaid: 1000, plotTop: 12, plotBottom: 196 });
+  assert.ok(yJunk.toY(1) > 12 && yJunk.toY(1) < 196);
+  assert.ok(yJunk.ticks.some((t) => t.value === 1));
+  const yNoJunk = createPaidYScale({ hasPaid: true, minPaid: 50, maxPaid: 1000, plotTop: 12, plotBottom: 196 });
+  assert.ok(yNoJunk.toY(1) > 196);
 
   const yEmpty = createPaidYScale({ hasPaid: false, minPaid: null, maxPaid: null, plotTop: 12, plotBottom: 196 });
   assert.equal(yEmpty.ticks.length, 0);

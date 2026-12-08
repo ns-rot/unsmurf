@@ -26,6 +26,8 @@
     stepTimeWindow,
     formatTimeRange,
     buildRollingAverage,
+    getAllRangeWindow,
+    getSeasonReleaseTs,
   } from "./tradePlotUtils.js";
 
   // Requested card identity (owned by the parent + URL). When it changes we load it.
@@ -242,15 +244,35 @@
   // cannot linger while the new embed loads.
   $: cardEmbedKey = `${cardNationName}|${activeSeason}|${isDarkTheme ? "dark" : "light"}`;
 
-  $: tsExtent = getTradesTimestampExtent(trades, []);
+  // Zoom/step bounds start at the card's season launch rather than its
+  // first trade (which can be ~2 weeks later): windows anchored to the
+  // earliest trades then still include the launch, instead of losing the
+  // season-start marker just outside the padded domain.
+  $: tsExtent = (() => {
+    const extent = getTradesTimestampExtent(trades, []);
+    const launch = getSeasonReleaseTs(activeSeason);
+    if (launch == null) return extent;
+    return {
+      ...extent,
+      minTs: extent.minTs == null || launch < extent.minTs ? launch : extent.minTs,
+    };
+  })();
+  // Captured once on load: "present" for the `all` window and the rolling
+  // average carry-forward below.
+  $: nowTs = Math.floor(Date.now() / 1000);
+  // `all` zooms from the card's season release date to the present (falling
+  // back to the full data extent for unknown seasons).
+  $: allTimeWindow = getAllRangeWindow(activeSeason, nowTs);
   $: activeTimeWindow =
     customZoom ||
-    getRangeWindow(
-      rangePreset,
-      tsExtent.minTs,
-      tsExtent.maxTs,
-      presetAnchorEnd ?? tsExtent.maxTs
-    );
+    (rangePreset === "all"
+      ? allTimeWindow
+      : getRangeWindow(
+          rangePreset,
+          tsExtent.minTs,
+          tsExtent.maxTs,
+          presetAnchorEnd ?? tsExtent.maxTs
+        ));
   $: isFiltered = activeTimeWindow !== null;
   $: canStepOlder = Boolean(
     activeTimeWindow &&
@@ -275,8 +297,12 @@
       )
     : trades;
 
-  // Rolling average of paid selling price over a fixed 20-trade window.
-  $: rollingAverage = buildRollingAverage(visibleTrades, 20);
+  // Rolling average of paid selling price over a fixed 20-trade window,
+  // computed over the card's full history (not the zoom-filtered trades) so
+  // the values never depend on the current zoom level; the last value is
+  // carried forward to the present. The higher point cap keeps the line
+  // detailed when zoomed into a small slice of that history.
+  $: rollingAverage = buildRollingAverage(trades, 20, 2000, nowTs, getSeasonReleaseTs(activeSeason));
 
   function countByKind(records) {
     let gifts = 0;
@@ -606,6 +632,7 @@
           showHeaders={false}
           showBackgroundSeries={false}
           avgPriceMode={true}
+          cardSeason={activeSeason}
           {rollingAverage}
         />
 
