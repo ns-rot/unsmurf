@@ -15,6 +15,8 @@
   export let filterTitle = "";
   export let allTimeCounts = null;
   export let onShowAll = null;
+  export let showGifts = true;
+  export let showTrades = true;
 
   export let globalSearch = "";
 
@@ -32,14 +34,16 @@
     $settingsStore.linkTypeCTE,
     $settingsStore.customLinkTemplate,
   ].join("|");
+  $: tables = [
+    { key: "gifts", title: 'Received / Gift', columns: makeCardPairColumns(false), rows: makeCardGiftPairRows(trades, 'detailedReceived'), allTimeCount: allTimeCounts?.gifts },
+    { key: "trades", title: 'Purchased / Sold', columns: makeCardPairColumns(true, true), rows: makeCardPaidRows(trades, 'detailedReceived', avgSeries), allTimeCount: allTimeCounts?.paid },
+  ].filter(({ key }) => key === "gifts" ? showGifts : showTrades);
 </script>
 
 {#key tableSettingsKey}
-<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 md:gap-4 mt-6">
-  {#each [
-    { title: 'Received / Gift', columns: makeCardPairColumns(false), rows: makeCardGiftPairRows(trades, 'detailedReceived'), allTimeCount: allTimeCounts?.gifts },
-    { title: 'Purchased / Sold', columns: makeCardPairColumns(true, true), rows: makeCardPaidRows(trades, 'detailedReceived', avgSeries), allTimeCount: allTimeCounts?.paid }
-  ] as { title, columns, rows, allTimeCount }}
+{#if tables.length > 0}
+<div class={`grid grid-cols-1 gap-2.5 md:gap-4 mt-6 ${tables.length === 1 ? 'sm:grid-cols-1' : 'sm:grid-cols-2'}`}>
+{#each tables as { title, columns, rows, allTimeCount }}
     <div>
       {#if loading}
         <LoadingTable {title} content="Loading data..." />
@@ -61,4 +65,5 @@
     </div>
   {/each}
 </div>
+{/if}
 {/key}

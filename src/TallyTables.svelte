@@ -15,6 +15,8 @@
   export let onShowAll = null;
   export let globalSearch = "";
   export let showDistribution = false;
+  export let showGifts = true;
+  export let showTrades = true;
 
   const DIST_COLORS = [
     "#3B82F6", "#10B981", "#F59E0B", "#8B5CF6", "#EF4444", "#14B8A6",
@@ -66,15 +68,17 @@
         buyTrades: distributionFor(buyTallyTrades),
       }
     : {};
+  $: tables = [
+    { key: 'sellGifts', title: 'Gifts Sent', data: sellTallyGifts, allTimeCount: allTimeCounts?.sellGifts },
+    { key: 'buyGifts', title: 'Gifts Received', data: buyTallyGifts, allTimeCount: allTimeCounts?.buyGifts },
+    { key: 'sellTrades', title: 'Cards Sold', data: sellTallyTrades, allTimeCount: allTimeCounts?.sellTrades },
+    { key: 'buyTrades', title: 'Cards Purchased', data: buyTallyTrades, allTimeCount: allTimeCounts?.buyTrades },
+  ].filter(({ key }) => key.endsWith('Gifts') ? showGifts : showTrades);
 </script>
 
-<div id="tally-row" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 md:gap-4 mt-6">
-{#each [
-  { key: 'sellGifts', title: 'Gifts Sent', data: sellTallyGifts, allTimeCount: allTimeCounts?.sellGifts },
-  { key: 'buyGifts', title: 'Gifts Received', data: buyTallyGifts, allTimeCount: allTimeCounts?.buyGifts },
-  { key: 'sellTrades', title: 'Cards Sold', data: sellTallyTrades, allTimeCount: allTimeCounts?.sellTrades },
-  { key: 'buyTrades', title: 'Cards Purchased', data: buyTallyTrades, allTimeCount: allTimeCounts?.buyTrades }
-] as { key, title, data, allTimeCount }}
+{#if tables.length > 0}
+<div id="tally-row" class={`grid grid-cols-2 gap-2.5 md:gap-4 mt-6 ${tables.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-4'}`}>
+{#each tables as { key, title, data, allTimeCount }}
   <div>
     {#if loading}
       <LoadingTable {title} content="Loading data..." />
@@ -129,3 +133,4 @@
   </div>
 {/each}
 </div>
+{/if}

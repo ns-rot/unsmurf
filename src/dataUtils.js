@@ -259,6 +259,73 @@ export async function resolveCardSeason(cardId, season) {
   }
 }
 
+// Fetch Nagi's season list for a card. The API exposes all seasons and each
+// season's flag index; its embed thumbnail URL can be reconstructed from the
+// matching flag image (SVG flags are served directly).
+export async function fetchCardSeasons(cardId) {
+  const id = String(cardId ?? "").trim();
+  if (!id) return null;
+  try {
+    const response = await fetch(`https://nagi.rotenaple.com/api/card/id/${encodeURIComponent(id)}`);
+    if (!response.ok) return null;
+    const data = await response.json();
+    const flags = Array.isArray(data?.flags) ? data.flags : [];
+    const seasons = (Array.isArray(data?.seasons) ? data.seasons : [])
+      .filter((entry) => entry?.season != null)
+      .map((entry) => {
+        const flagImage = flags[Number(entry.flag)]?.image || "";
+        const match = flagImage.match(/^\/flags\/([^/]+?)(?:\.[^/.]+)?$/);
+        const thumbUrl = flagImage.endsWith(".svg")
+          ? `https://nagi.rotenaple.com${flagImage}`
+          : match
+            ? `https://nagi.rotenaple.com/thumbs/${match[1]}.avif?v=1`
+            : entry.ns_url || "";
+        return {
+          season: String(entry.season),
+          cardId: String(entry.cardid ?? id),
+          thumbUrl,
+          rarity: entry.category || "",
+        };
+      })
+      .sort((a, b) => Number(a.season) - Number(b.season));
+    return { name: data?.name || "", seasons };
+  } catch (err) {
+    console.error("Error fetching card seasons:", err);
+    return null;
+  }
+}
+
+// Nagi's random embed exposes the chosen card and its season thumbnails in a
+// card-data JSON script. This endpoint requires Nagi to allow CORS for fetch.
+export async function fetchRandomCardData() {
+  try {
+    const response = await fetch("https://nagi.rotenaple.com/embed/random?data=1");
+    if (!response.ok) return null;
+    const html = await response.text();
+    const payload = html.match(/<script\s+id=["']card-data["'][^>]*>([\s\S]*?)<\/script>/i)?.[1];
+    if (!payload) return null;
+    const data = JSON.parse(payload);
+    if (!data?.card?.cardid || data?.card?.season == null) return null;
+    return {
+      card: data.card,
+      seasons: (Array.isArray(data.seasons) ? data.seasons : [])
+        .filter((entry) => entry?.season != null)
+        .map((entry) => ({
+          season: String(entry.season),
+          cardId: String(data.card.cardid),
+          thumbUrl: entry.thumb_url
+            ? new URL(entry.thumb_url, "https://nagi.rotenaple.com").href
+            : "",
+          rarity: entry.rarity || "",
+        }))
+        .sort((a, b) => Number(a.season) - Number(b.season)),
+    };
+  } catch (err) {
+    console.error("Error fetching random card:", err);
+    return null;
+  }
+}
+
 // Build columns and rows
 export function makeTallyColumns(tally) {
   const totalCount = tally.reduce((sum, [_n, c]) => sum + c, 0);

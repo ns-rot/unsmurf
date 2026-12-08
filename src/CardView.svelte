@@ -9,6 +9,8 @@
   import { formatLargeNumber, canonicalizeName, uncanonicalizeName } from "./settingsUtils.js";
   import {
     fetchCardData,
+    fetchCardSeasons,
+    fetchRandomCardData,
     resolveCardId,
     resolveCardSeason,
     tallyCounts,
@@ -34,6 +36,10 @@
 
   let activeCardId = "";
   let activeSeason = "";
+  let seasonChoices = [];
+  let seasonChoicesCardId = "";
+  let cardLoadSequence = 0;
+  let randomLoading = false;
   let activeName = "";
   let inputName = cardName ? uncanonicalizeName(cardName) : "";
   let inputSeason = season || "";
@@ -83,6 +89,7 @@
 
   async function loadCard(forceRefresh = false) {
     if (!activeName && !activeCardId) return;
+    const loadSequence = ++cardLoadSequence;
     loading = true;
     const requestedSeason = activeSeason;
     // Resolve the valid card season before asking Maki for its trade history.
@@ -91,6 +98,7 @@
     let resolved = activeName
       ? await resolveCardId(activeName, activeSeason || undefined)
       : null;
+    if (loadSequence !== cardLoadSequence) return;
     if (!resolved && id) {
       resolved = await resolveCardSeason(id, seasonValue || undefined);
     }
@@ -102,8 +110,18 @@
     }
     activeCardId = id;
     activeSeason = seasonValue;
+    if (id && seasonChoicesCardId !== id) {
+      seasonChoices = [];
+      const metadata = await fetchCardSeasons(id);
+      if (loadSequence !== cardLoadSequence) return;
+      seasonChoicesCardId = id;
+      if (metadata) {
+        seasonChoices = metadata.seasons;
+        if (!activeName && metadata.name) activeName = canonicalizeName(metadata.name);
+      }
+    }
     loadedKey = `${activeName || activeCardId}|${activeSeason}`;
-    if (onSearch && String(seasonValue || "") !== String(requestedSeason || "")) {
+    if (onSearch && (String(seasonValue || "") !== String(requestedSeason || "") || !cardName && activeName)) {
       onSearch(activeName, seasonValue, id);
     }
     let fetched = [];
@@ -111,6 +129,7 @@
     if (id && seasonValue) {
       ({ trades: fetched, cacheTime } = await fetchCardData(id, seasonValue, forceRefresh));
     }
+    if (loadSequence !== cardLoadSequence) return;
     trades = fetched;
     // Card views default to the full history rather than a rolling window.
     rangePreset = "all";
@@ -135,6 +154,9 @@
     lastCacheTime = null;
     loadedKey = "";
     loading = true;
+    seasonChoices = [];
+    seasonChoicesCardId = "";
+    cardLoadSequence++;
     activeName = canonical;
     activeCardId = "";
     activeSeason = s;
@@ -152,6 +174,54 @@
 
   function handleEnter(e) {
     if (e.key === "Enter") handleLookup();
+  }
+
+  function selectSeason(value) {
+    const selected = String(value);
+    if (!selected || selected === activeSeason || loading) return;
+    inputSeason = selected;
+    if (onSearch) {
+      onSearch(activeName, selected, activeCardId);
+    } else {
+      activeSeason = selected;
+      loadedKey = "";
+      loadCard(false);
+    }
+  }
+
+  async function handleRandomCard() {
+    if (loading || randomLoading) return;
+    randomLoading = true;
+    const loadSequence = ++cardLoadSequence;
+    try {
+      const result = await fetchRandomCardData();
+      if (loadSequence !== cardLoadSequence) return;
+      if (!result?.card) {
+        alert("Could not load a random card. Please try again.");
+        return;
+      }
+      const name = canonicalizeName(result.card.name || "");
+      const id = String(result.card.cardid);
+      const selectedSeason = String(result.card.season);
+      if (!name || !id || !selectedSeason) {
+        alert("The random card response was incomplete.");
+        return;
+      }
+      trades = [];
+      lastCacheTime = null;
+      seasonChoices = result.seasons;
+      seasonChoicesCardId = id;
+      activeName = name;
+      activeCardId = id;
+      activeSeason = selectedSeason;
+      inputName = uncanonicalizeName(name);
+      inputSeason = selectedSeason;
+      loadedKey = "";
+      if (onSearch) onSearch(name, selectedSeason, id);
+      else loadCard(false);
+    } finally {
+      randomLoading = false;
+    }
   }
 
   // Card fields (name/rarity/season) are intentionally not drawn in the UI:
@@ -336,6 +406,28 @@
         aria-label="Season (optional)"
         class="w-14 shrink-0 bg-transparent py-2 text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left focus:outline-none"
       />
+      <span class="mx-2 h-5 w-px bg-gray-300 dark:bg-gray-600 shrink-0" aria-hidden="true"></span>
+      <button
+        type="button"
+        on:click={handleRandomCard}
+        disabled={loading || randomLoading}
+        aria-label="Random card"
+        title="Random card"
+        class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-gray-700 dark:hover:text-gray-200"
+      >
+        {#if randomLoading}
+          <svg class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" stroke-dasharray="36 20" /></svg>
+        {:else}
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="3" />
+            <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="16" cy="8" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="8" cy="16" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="16" cy="16" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+          </svg>
+        {/if}
+      </button>
     </div>
     <button
       on:click={handleLookup}
@@ -464,6 +556,26 @@
           </span>
         </div>
       {/if}
+      {#if seasonChoices.length > 1}
+        <div class="mt-2 grid grid-cols-4 gap-1.5" aria-label="Available card seasons">
+          {#each seasonChoices as option (option.season)}
+            <button
+              type="button"
+              on:click={() => selectSeason(option.season)}
+              disabled={loading}
+              aria-pressed={String(option.season) === String(activeSeason)}
+              aria-label={`Season ${option.season}`}
+              title={`Season ${option.season}${option.rarity ? ` · ${option.rarity}` : ""}`}
+              class="relative aspect-[3/2] w-full overflow-hidden rounded-md border-2 bg-gray-200 dark:bg-gray-700 transition-opacity disabled:opacity-60 {String(option.season) === String(activeSeason) ? 'border-blue-500 ring-1 ring-blue-500' : 'border-transparent opacity-70 hover:opacity-100'}"
+            >
+              {#if option.thumbUrl}
+                <img src={option.thumbUrl} alt="" loading="lazy" class="h-full w-full object-cover" />
+              {/if}
+              <span class="absolute inset-x-0 bottom-0 bg-black/70 py-0.5 text-center text-[10px] font-bold text-white">S{option.season}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
       {#if lastCacheTime}
         <div class="mt-3 text-xs text-gray-500 dark:text-gray-400 tabular-nums text-center xl:text-left leading-relaxed">
           {formatLargeNumber(allCounts.paid)} paid · {formatLargeNumber(allCounts.gifts)} gifts · {formatLargeNumber(traderCount)} traders
@@ -497,19 +609,29 @@
           {rollingAverage}
         />
 
-        <div class="mb-5 grid grid-cols-1 xl:grid-cols-2 gap-4 xl:gap-6 items-start">
-          <GiftFlow
-            flow={giftFlow}
-            globalSearch={resultsSearchQuery}
-            title="Gift Flows"
-          />
-          <GiftFlow
-            flow={tradeFlow}
-            globalSearch={resultsSearchQuery}
-            title="Trade Flows"
-            mode="trades"
-          />
-        </div>
+        {#if allCounts.gifts > 0 || allCounts.paid > 0}
+          <div class={`mb-5 grid grid-cols-1 gap-4 xl:gap-6 items-start ${allCounts.gifts > 0 && allCounts.paid > 0 ? 'xl:grid-cols-2' : 'xl:grid-cols-1'}`}>
+            {#if allCounts.gifts > 0}
+              <GiftFlow
+                flow={giftFlow}
+                globalSearch={resultsSearchQuery}
+                title="Gift Flows"
+              />
+            {/if}
+            {#if allCounts.paid > 0}
+              <GiftFlow
+                flow={tradeFlow}
+                globalSearch={resultsSearchQuery}
+                title="Trade Flows"
+                mode="trades"
+              />
+            {/if}
+          </div>
+        {:else}
+          <p class="mb-5 rounded-lg bg-white px-4 py-3 text-sm text-gray-500 shadow-sm dark:bg-gray-800 dark:text-gray-400">
+            No trades have ever been recorded for this card.
+          </p>
+        {/if}
 
         <div class="mt-1 mb-4 flex flex-col gap-1.5 sm:flex-row sm:items-center">
           <input
@@ -532,6 +654,8 @@
           {filterLabel}
           {filterTitle}
           {allTimeCounts}
+          showGifts={loading || allCounts.gifts > 0}
+          showTrades={loading || allCounts.paid > 0}
           onShowAll={handleShowAll}
           globalSearch={resultsSearchQuery}
         />
@@ -543,6 +667,8 @@
           {filterLabel}
           {filterTitle}
           {allTimeCounts}
+          showGifts={loading || allCounts.gifts > 0}
+          showTrades={loading || allCounts.paid > 0}
           onShowAll={handleShowAll}
           globalSearch={resultsSearchQuery}
         />
