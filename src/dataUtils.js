@@ -568,60 +568,52 @@ function buildNationCell(rawName, context) {
   };
 }
 
-export function makeCardPairColumns(includePrice, includeAvg = false) {
+export function makeCardPairColumns(includePrice, includeAvg = false, compact = false) {
   const columns = [
     { label: "Buyer", alignment: "left", styles: ["min-w-[6ch]", "max-w-[12ch]"], weight: 30 },
     { label: "Seller", alignment: "left", styles: ["min-w-[6ch]", "max-w-[12ch]"], weight: 30 },
   ];
-  if (includePrice) {
-    columns.push({ label: "Price", alignment: "right", styles: ["min-w-[6ch]"], weight: 18, nowrap: true });
-  }
-  if (includeAvg) {
-    columns.push({ label: "Avg", alignment: "right", styles: ["min-w-[4ch]"], weight: 18, nowrap: true });
+  if (includePrice && includeAvg && compact) {
+    // Narrow tables cannot fit Price, Avg and Date side by side. Stack the
+    // average under the price so both stay visible without horizontal scroll.
+    columns.push({ label: "Price / Avg", alignment: "right", styles: ["min-w-[5ch]"], weight: 36 });
+  } else {
+    if (includePrice) {
+      columns.push({ label: "Price", alignment: "right", styles: ["min-w-[6ch]"], weight: 18, nowrap: true });
+    }
+    if (includeAvg) {
+      columns.push({ label: "Avg", alignment: "right", styles: ["min-w-[4ch]"], weight: 18, nowrap: true });
+    }
   }
   columns.push({ label: "Date", alignment: "right", styles: ["min-w-[5ch]"], weight: includePrice ? 22 : 40, nowrap: true });
   return columns;
 }
 
-function formatPlainPrice(price) {
-  if (typeof price !== "number" || !Number.isFinite(price)) return "";
-  if (price === 0) return "0";
-  if (price >= 1000) return price.toLocaleString(undefined, { maximumFractionDigits: 2 });
-  return price.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
-}
-
-// Round a rolling-average price to a tier-dependent step so it stays compact.
-function roundAvg(value) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return null;
-  const abs = Math.abs(value);
-  let step;
-  if (abs >= 50) step = 1;
-  else if (abs >= 10) step = 0.5;
-  else if (abs >= 1) step = 0.1;
-  else if (abs >= 0.5) step = 0.05;
-  else step = 0.01;
-  return Math.round(value / step) * step;
-}
-
-function formatAvgPrice(value) {
-  const rounded = roundAvg(value);
-  if (rounded == null) return "";
-  // Strip trailing zeros for a compact display (e.g. 350.0 -> 350, 0.50 -> 0.5).
-  return String(Number(rounded.toFixed(2)));
-}
-
-export function makeCardPairRows(records, filterCondition, includePrice, context, includeAvg = false, avgSeries = null) {
+export function makeCardPairRows(records, filterCondition, includePrice, context, includeAvg = false, avgSeries = null, compact = false) {
   return records.filter(filterCondition).map((r) => {
     const row = [buildNationCell(r.buyer, context), buildNationCell(r.seller, context)];
+    const stackPriceAvg = includePrice && includeAvg && compact;
+    const avg = includeAvg && includePrice ? findRollingAverageAt(avgSeries, r.timestamp) : null;
+
     if (includePrice) {
-      row.push({ value: formatPlainPrice(r.price), class: "tabular-nums", copy: String(r.price) });
+      if (stackPriceAvg) {
+        const avgValue = avg != null
+          ? formatPrice(avg)
+          : '<span class="text-gray-400 dark:text-gray-600">—</span>';
+        row.push({
+          value: `${formatPrice(r.price)}<br><span class="text-gray-500 dark:text-gray-400">${avgValue}</span>`,
+          class: "tabular-nums",
+          copy: avg != null ? `${r.price} ${avg}` : String(r.price),
+        });
+      } else {
+        row.push({ value: formatPrice(r.price), class: "tabular-nums", copy: String(r.price) });
+      }
     }
-    if (includeAvg) {
-      const avg = includePrice ? findRollingAverageAt(avgSeries, r.timestamp) : null;
+    if (includeAvg && !stackPriceAvg) {
       row.push({
-        value: avg != null ? formatAvgPrice(avg) : '<span class="text-gray-400 dark:text-gray-600">—</span>',
+        value: avg != null ? formatPrice(avg) : '<span class="text-gray-400 dark:text-gray-600">—</span>',
         class: "tabular-nums",
-        copy: avg != null ? formatAvgPrice(avg) : "",
+        copy: avg != null ? String(avg) : "",
       });
     }
     const { formatted, relative } = formatDate(r.timestamp);
@@ -635,8 +627,8 @@ export function makeCardPairRows(records, filterCondition, includePrice, context
   });
 }
 
-export function makeCardPaidRows(records, context, avgSeries = null) {
-  return makeCardPairRows(records, (r) => r.price !== 0, true, context, true, avgSeries);
+export function makeCardPaidRows(records, context, avgSeries = null, compact = false) {
+  return makeCardPairRows(records, (r) => r.price !== 0, true, context, true, avgSeries, compact);
 }
 
 export function makeCardGiftPairRows(records, context, avgSeries = null) {

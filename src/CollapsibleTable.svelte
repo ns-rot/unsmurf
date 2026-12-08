@@ -292,7 +292,12 @@
       nowrap,
       blocks: parts.map((part) => ({
         text: extractText(part),
-        font: /text-sm|text-\[13px\]/i.test(part) ? TABLE_FONT_SMALL : TABLE_FONT,
+        // Only the block's own wrapper sets its font. Nested spans such as the
+        // superscript decimals in `formatPrice` are smaller but the line itself
+        // is still the table font, so match the leading tag only.
+        font: /^\s*<span[^>]*class="[^"]*(?:text-sm|text-\[13px\])/i.test(part)
+          ? TABLE_FONT_SMALL
+          : TABLE_FONT,
       })),
     };
   }

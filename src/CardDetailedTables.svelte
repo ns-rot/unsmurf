@@ -1,12 +1,6 @@
 <script>
-  import CollapsibleTable from './CollapsibleTable.svelte';
-  import LoadingTable from './LoadingTable.svelte';
+  import CardPairTable from './CardPairTable.svelte';
   import { settingsStore } from './settingsStore';
-  import {
-    makeCardPairColumns,
-    makeCardPaidRows,
-    makeCardGiftPairRows,
-  } from './dataUtils.js';
 
   export let loading;
   export let trades = [];
@@ -35,33 +29,28 @@
     $settingsStore.customLinkTemplate,
   ].join("|");
   $: tables = [
-    { key: "gifts", title: 'Received / Gift', columns: makeCardPairColumns(false), rows: makeCardGiftPairRows(trades, 'detailedReceived'), allTimeCount: allTimeCounts?.gifts },
-    { key: "trades", title: 'Purchased / Sold', columns: makeCardPairColumns(true, true), rows: makeCardPaidRows(trades, 'detailedReceived', avgSeries), allTimeCount: allTimeCounts?.paid },
+    { key: "gifts", title: 'Received / Gift', paid: false, allTimeCount: allTimeCounts?.gifts },
+    { key: "trades", title: 'Purchased / Sold', paid: true, allTimeCount: allTimeCounts?.paid },
   ].filter(({ key }) => key === "gifts" ? showGifts : showTrades);
 </script>
 
 {#key tableSettingsKey}
 {#if tables.length > 0}
 <div class={`grid grid-cols-1 gap-2.5 md:gap-4 mt-6 ${tables.length === 1 ? 'sm:grid-cols-1' : 'sm:grid-cols-2'}`}>
-{#each tables as { title, columns, rows, allTimeCount }}
-    <div>
-      {#if loading}
-        <LoadingTable {title} content="Loading data..." />
-      {:else}
-        <CollapsibleTable
-          {title}
-          {columns}
-          {rows}
-          defaultRows={25}
-          increment={25}
-          {filterLabel}
-          {filterTitle}
-          {allTimeCount}
-          {globalSearch}
-          showAllTimeTotal={true}
-          {onShowAll}
-        />
-      {/if}
+{#each tables as { title, paid, allTimeCount }}
+    <div class="min-w-0">
+      <CardPairTable
+        {loading}
+        {title}
+        {paid}
+        records={trades}
+        avgSeries={paid ? avgSeries : null}
+        {filterLabel}
+        {filterTitle}
+        {allTimeCount}
+        {globalSearch}
+        {onShowAll}
+      />
     </div>
   {/each}
 </div>
