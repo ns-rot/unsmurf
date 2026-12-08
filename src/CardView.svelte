@@ -392,8 +392,8 @@
         type="text"
         bind:value={inputName}
         on:keydown={handleEnter}
-        placeholder="Nation name"
-        aria-label="Nation name"
+        placeholder="Testlandia"
+        aria-label="Nation"
         class="flex-1 min-w-0 bg-transparent py-2 text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left focus:outline-none"
       />
       <span class="mx-2 h-5 w-px bg-gray-300 dark:bg-gray-600 shrink-0" aria-hidden="true"></span>
@@ -402,9 +402,9 @@
         inputmode="numeric"
         bind:value={inputSeason}
         on:keydown={handleEnter}
-        placeholder="Season"
-        aria-label="Season (optional)"
-        class="w-14 shrink-0 bg-transparent py-2 text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left focus:outline-none"
+        placeholder="4"
+        aria-label="Season"
+        class="w-3 shrink-0 bg-transparent py-2 text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left focus:outline-none"
       />
       <span class="mx-2 h-5 w-px bg-gray-300 dark:bg-gray-600 shrink-0" aria-hidden="true"></span>
       <button
