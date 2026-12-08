@@ -2,10 +2,6 @@
 
 import { get } from 'svelte/store';
 import { settingsStore, useSettings } from './settingsStore';
-import Hypher from "hypher";
-import english from "hyphenation.en-us";
-import french from "hyphenation.fr";
-import german from "hyphenation.de";
 import { createNaturalCompare, naturalCompare, classicNaturalCompare } from './contextAwareSort.js';
 import { formatRelativeDuration } from './tradePlotUtils.js';
 
@@ -89,137 +85,23 @@ function isValidRoman(roman) {
   return romanRegex.test(roman);
 }
 
-// Initialize Hypher instances for different languages
-const hyphenators = {
-  en: new Hypher(english),
-  fr: new Hypher(french),
-  de: new Hypher(german),
-  // Add more languages as needed
-};
-
 /**
- * Format a nation name with optional language selection.
- * Uses Knuth-Plass-style DP to pick optimal line break points,
- * preferring higher-quality breaks (spaces > hard hyphens > soft hyphens)
- * when the line count is the same.
+ * Format a display name: normalise separators, capitalise each word and escape
+ * HTML. Actual line wrapping is decided per table column by CollapsibleTable,
+ * which knows the rendered width; formatting here cannot know whether a word
+ * fits on a line and pre-inserting soft hyphens would split words unnecessarily.
  *
  * @param {string} name - The name to format.
- * @param {string} [language='en'] - The language for hyphenation ('en', 'fr', 'de', etc.).
  * @returns {string} - The formatted name.
  */
 const nameFormatCache = new Map();
 
-export function formatNationName(name, language = "en") {
+export function formatNationName(name) {
   if (!name) return name;
-  const cacheKey = `${name}|${language}`;
+  const cacheKey = String(name);
   const cached = nameFormatCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
-  const hyphenator = hyphenators[language] || hyphenators.en;
-  const SHY = "\u00AD";
-  const TARGET = 12;    // ideal line length in chars (matches max-w-[12ch])
-  const MAX_LINE = 12;  // hard cap matching max-w-[12ch]
-  const COST = { 0: 0, 1: 3, 2: 21 };  // space > hard hyphen > SHY tiebreaker
-
-  // --- Step 1: Parse into plain text + all possible break points ---
-  const segments = String(name)
-    .replace(/_/g, " ")
-    .split(/(?=[-\s])|(?<=[-\s])/g);
-
-  let text = "";           // plain text (no SHY)
-  let breaks = [];         // { pos: number, priority: 0|1|2 }
-
-  for (const seg of segments) {
-    if (seg === " " || seg === "") {
-      // space break — highest priority
-      breaks.push({ pos: text.length + seg.length, priority: 0 });
-      text += seg;
-      continue;
-    }
-
-    if (seg === "-") {
-      hardHyphen: {
-        // break after the hard hyphen — medium priority
-        text += seg;
-        breaks.push({ pos: text.length, priority: 1 });
-      }
-      continue;
-    }
-
-    // Word segment
-    const start = text.length;
-    let word = seg.charAt(0).toUpperCase() + seg.slice(1);
-    text += word;
-
-    // Break at alpha-numeric boundary (e.g. abc123)
-    const anRe = /([a-zA-Z])(?=\d)|(\d)(?=[a-zA-Z])/g;
-    let m;
-    while ((m = anRe.exec(word)) !== null) {
-      breaks.push({ pos: start + m.index + 1, priority: 2 });
-    }
-
-    // Hyphenation breaks from Hypher (only for words long enough to need it)
-    if (word.length > 8) {
-      const syllables = hyphenator.hyphenate(word);
-      if (syllables.length > 1) {
-        let pos = start;
-        for (let i = 0; i < syllables.length - 1; i++) {
-          pos += syllables[i].length;
-          breaks.push({ pos, priority: 2 });
-        }
-      }
-    }
-  }
-
-  // Remove trailing space break (no content after it)
-  if (text.endsWith(" ") && breaks.length > 0 && breaks[breaks.length - 1].pos === text.length) {
-    breaks.pop();
-  }
-
-  // --- Step 2: DP to select optimal break positions ---
-  const n = text.length;
-  const INF = 1e9;
-  const dp = new Array(n + 1).fill(INF);
-  const nextPos = new Array(n + 1).fill(-1);
-  const nextPriority = new Array(n + 1).fill(-1);
-  dp[n] = 0;
-
-  for (let i = n - 1; i >= 0; i--) {
-    // Option: go straight to end of text
-    const lineToEnd = n - i;
-    if (lineToEnd <= MAX_LINE) {
-      dp[i] = Math.pow(TARGET - lineToEnd, 2);
-      nextPos[i] = n;
-      nextPriority[i] = -1;
-    }
-
-    // Option: break at one of the recorded break points
-    for (const bp of breaks) {
-      if (bp.pos <= i) continue;
-      const lineLen = bp.pos - i;
-      if (lineLen > MAX_LINE) continue;
-
-      const badness = Math.pow(TARGET - lineLen, 2) + COST[bp.priority];
-      const total = badness + dp[bp.pos];
-      if (total < dp[i]) {
-        dp[i] = total;
-        nextPos[i] = bp.pos;
-        nextPriority[i] = bp.priority;
-      }
-    }
-  }
-
-  // Reconstruct selected breaks. Keep the priority: only a soft-hyphen break
-  // (priority 2) may become a SHY. Space and hard-hyphen breaks are already
-  // break opportunities in the browser and must not be marked.
-  const selected = new Map();
-  let i = 0;
-  while (i < n && nextPos[i] > i && nextPos[i] <= n) {
-    if (nextPos[i] < n) selected.set(nextPos[i], nextPriority[i]);
-    i = nextPos[i];
-  }
-
-  // --- Step 3: Build output with SHY only at real hyphenation points ---
   const htmlEscape = {
     "&": "&amp;",
     "<": "&lt;",
@@ -227,23 +109,16 @@ export function formatNationName(name, language = "en") {
     '"': "&quot;",
     "'": "&#39;",
   };
-  const styled = text
-    .split("")
-    .map((ch, idx) => {
-      // Spaces and hard hyphens stay natural: the browser breaks there on its
-      // own, and the source character must remain copyable unchanged.
-      if (ch === " " || ch === "-") return ch;
 
-      // A soft-hyphen break is presentation only. `select-none` is required so
-      // Firefox's clipboard cannot turn the SHY into "-" and change the name.
-      // `line-height: 0` keeps the small marker from changing row height.
-      if (selected.get(idx) === 2) {
-        return `<span class="select-none" style="font-size: 0.7em; line-height: 0; vertical-align: middle;">${SHY}</span>${htmlEscape[ch] ?? ch}`;
-      }
-
-      return htmlEscape[ch] ?? ch;
+  const styled = String(name)
+    .replace(/_/g, " ")
+    .split(/(?=[-\s])|(?<=[-\s])/g)
+    .map((segment) => {
+      if (segment === " " || segment === "-" || segment === "") return segment;
+      return segment.charAt(0).toUpperCase() + segment.slice(1);
     })
-    .join("");
+    .join("")
+    .replace(/[&<>"']/g, (ch) => htmlEscape[ch]);
 
   const result = `<span style="hyphens: manual; -webkit-hyphens: manual; hyphenate-character: '↵'; -webkit-hyphenate-character: '↵'; overflow-wrap: break-word;">${styled}</span>`;
   nameFormatCache.set(cacheKey, result);
