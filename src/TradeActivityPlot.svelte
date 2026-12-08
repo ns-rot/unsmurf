@@ -31,8 +31,9 @@
   export let rollingAverage = null;
   export let showBackgroundSeries = true;
   export let avgPriceMode = false;
-  // Season of the card being viewed (card page only); when set, subsequent
-  // season releases are marked on the plots. Null on the nation page.
+  // Season of the card being viewed (card page); its release and subsequent
+  // season releases are marked on the plots. Null on the nation page, where
+  // every season release is marked instead.
   export let cardSeason = null;
   // Settings key holding this graph's default scale ("plotScaleNation" on
   // the nation page, "plotScaleCard" on the card page).
@@ -178,7 +179,9 @@
       }
     : sharedLogPaidYConfig;
 
-  $: seasonMarkers = getSeasonReleaseMarkers(cardSeason);
+  // Card page: the card's season onward. Nation page (no card season):
+  // every season release, since nation history spans all seasons.
+  $: seasonMarkers = getSeasonReleaseMarkers(cardSeason ?? 1);
   // Pinch bounds may reach back to the season launch, not just the first
   // visible trade, so zooming out to the start of the card includes it.
   $: seasonLaunchTs = getSeasonReleaseTs(cardSeason);
