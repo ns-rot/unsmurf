@@ -424,7 +424,7 @@
           Link Behavior
         </h3>
 
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
           <!-- Tally Section -->
           <div
             class="bg-gray-50 dark:bg-gray-700/30 p-4 rounded-xl"
@@ -485,6 +485,34 @@
               label="Puppet Link"
               bind:value={$settingsStore.linkTypePuppet}
             />
+          </div>
+          <!-- Card Links Section -->
+          <div
+            class="bg-gray-50 dark:bg-gray-700/30 p-4 rounded-xl"
+          >
+            <h4
+              class="font-bold text-xs uppercase text-gray-400 mb-3 border-b border-gray-200 dark:border-gray-600 pb-1"
+            >
+              Card Links
+            </h4>
+            <div class="mb-1">
+              <label
+                for="card-link-target"
+                class="block text-xs font-medium text-gray-500 dark:text-gray-400 uppercase mb-1"
+                >Open Card In</label
+              >
+              <select
+                id="card-link-target"
+                bind:value={$settingsStore.cardLinkTarget}
+                class="border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 rounded-full px-4 py-1.5 w-full text-sm focus:ring-2 focus:ring-gray-500 focus:border-gray-500 outline-none"
+              >
+                <option value="lookup">Unsmurf Card Lookup</option>
+                <option value="nationstates">NationStates</option>
+              </select>
+            </div>
+            <p class="text-xs text-gray-500 dark:text-gray-400 mt-2 italic">
+              Where clicking a card in the tables takes you.
+            </p>
           </div>
         </div>
 

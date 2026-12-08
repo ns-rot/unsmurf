@@ -1,0 +1,696 @@
+<script>
+  import { onDestroy, onMount } from "svelte";
+  import { uncanonicalizeName } from "./settingsUtils.js";
+  import { settingsStore } from "./settingsStore.js";
+  import { isNationCurrent } from "./sheetFetch.js";
+
+  export let flow = null; // result of buildGiftFlow()
+  export let globalSearch = "";
+  // When false, self (within-group) flows are excluded from the geometry and
+  // the ring renormalises on external flows only.
+  export let includeSelf = true;
+  // Heading shown above the diagram (e.g. "Gift Flows", "Trade Flows").
+  export let title = "Gift Flows";
+  // "gifts" | "trades" — only affects wording.
+  export let mode = "gifts";
+
+  const PALETTE = [
+    "#3B82F6", "#10B981", "#F59E0B", "#8B5CF6", "#EF4444", "#14B8A6",
+    "#EC4899", "#F97316", "#06B6D4", "#84CC16", "#A855F7", "#F43F5E",
+  ];
+  const MAX_NODES = 10;
+
+  // Desktop reserves side columns for labels; mobile gives the ring nearly the
+  // full width and moves the full labels into a key below it.
+  let W = 1080;
+  let CX = W / 2;
+  let H = 640;
+  let CY = H / 2;
+  let R_RIB = 236; // ribbons end here
+  let R_RING0 = 239; // player arc inner edge
+  let R_RING1 = 254; // player arc outer edge
+  let R_LABEL = 270; // label anchor radius
+  const GAP = 0.05; // between groups (rad)
+  const HALF_GAP = 0.014; // between a group's sent and received halves (rad)
+  const LABEL_FONT = 14; // base label size in viewBox units
+  let LABEL_ROOM = CX - R_LABEL - 18; // room for a full label in either side column
+  const LIST_MAX = 6;
+
+  // Per-instance prefix so the two diagrams on the page don't share <defs> ids.
+  const uid = "gf" + Math.random().toString(36).slice(2, 8);
+
+  // A "group" is one player: all nations sharing a puppetmaster (or similar
+  // name). Flows inside a group are a player moving cards between their own
+  // nations, so user-facing text talks about players and self-transfers.
+  $: words =
+    mode === "trades"
+      ? {
+          to: "Sold to players", from: "Bought from players", one: "trade", many: "trades",
+          empty: "No paid trades in this range.",
+        }
+      : {
+          to: "Gifted to players", from: "Gifted by players", one: "gift", many: "gifts",
+          empty: "No gifts in this range.",
+        };
+
+  let hoverNode = null; // index into model.nodes
+  let hoverRibbon = null; // ribbon object
+  let wrapW = 0;
+  let wrapH = 0;
+  let tipH = 0;
+  let px = 0;
+  let py = 0;
+  let compact = typeof window !== "undefined" && window.matchMedia("(max-width: 639px)").matches;
+  let compactQuery = null;
+  let compactListener = null;
+
+  onMount(() => {
+    compactQuery = window.matchMedia("(max-width: 639px)");
+    compact = compactQuery.matches;
+    compactListener = (event) => { compact = event.matches; };
+    compactQuery.addEventListener("change", compactListener);
+  });
+
+  onDestroy(() => {
+    if (compactQuery && compactListener) compactQuery.removeEventListener("change", compactListener);
+  });
+
+  // On mobile the labels move below the diagram, freeing the ring to grow.
+  $: W = compact ? 720 : 1080;
+  $: CX = W / 2;
+  $: R_RIB = compact ? 292 : 236;
+  $: R_RING0 = R_RIB + 3;
+  $: R_RING1 = R_RIB + 18;
+  $: R_LABEL = R_RING1 + 18;
+  $: H = compact ? 720 : R_LABEL * 2 + 36;
+  $: CY = H / 2;
+  $: LABEL_ROOM = Math.max(0, CX - R_LABEL - 18);
+  $: showCteMark = !!$settingsStore?.showCTE && $settingsStore?.section === "puppets";
+
+  const f2 = (p) => `${p.x.toFixed(2)} ${p.y.toFixed(2)}`;
+
+  // angle 0 = top, increasing clockwise (screen coords, y down)
+  function polar(angle, radius) {
+    return { x: CX + radius * Math.sin(angle), y: CY - radius * Math.cos(angle) };
+  }
+
+  // Filled annular sector between radii r0 < r1, clockwise from a0 to a1.
+  function sectorPath(a0, a1, r0, r1) {
+    const large = a1 - a0 > Math.PI ? 1 : 0;
+    return (
+      `M ${f2(polar(a0, r1))} A ${r1} ${r1} 0 ${large} 1 ${f2(polar(a1, r1))} ` +
+      `L ${f2(polar(a1, r0))} A ${r0} ${r0} 0 ${large} 0 ${f2(polar(a0, r0))} Z`
+    );
+  }
+
+  // Standard d3-chord ribbon: source arc s0→s1, quadratic through the centre
+  // to t0, target arc t0→t1, quadratic back to s0. The long edges join
+  // s1↔t0 and t1↔s0 so the band never twists over itself.
+  function ribbonPath(r) {
+    const R = R_RIB;
+    const largeS = r.sa1 - r.sa0 > Math.PI ? 1 : 0;
+    const largeT = r.ta1 - r.ta0 > Math.PI ? 1 : 0;
+    const c = `${CX} ${CY}`;
+    return (
+      `M ${f2(polar(r.sa0, R))} ` +
+      `A ${R} ${R} 0 ${largeS} 1 ${f2(polar(r.sa1, R))} ` +
+      `Q ${c} ${f2(polar(r.ta0, R))} ` +
+      `A ${R} ${R} 0 ${largeT} 1 ${f2(polar(r.ta1, R))} ` +
+      `Q ${c} ${f2(polar(r.sa0, R))} Z`
+    );
+  }
+
+  // Within-group flow: a rounded petal spanning the group's sent→received
+  // seam, bulging inward. Depth scales with its width.
+  function selfPetal(r) {
+    const span = r.ta1 - r.sa0;
+    const dip = Math.min(84, 16 + R_RIB * span * 0.7);
+    const ctlR = Math.max(10, R_RIB - dip * 1.33);
+    const large = span > Math.PI ? 1 : 0;
+    const path =
+      `M ${f2(polar(r.sa0, R_RIB))} ` +
+      `A ${R_RIB} ${R_RIB} 0 ${large} 1 ${f2(polar(r.ta1, R_RIB))} ` +
+      `C ${f2(polar(r.ta1, ctlR))} ${f2(polar(r.sa0, ctlR))} ${f2(polar(r.sa0, R_RIB))} Z`;
+    const lp = polar((r.sa0 + r.ta1) / 2, R_RIB - dip * 0.45);
+    return { path, lx: lp.x, ly: lp.y, roomy: R_RIB * span > 16 && dip > 26 };
+  }
+
+  function wrapName(name, maxChars) {
+    const text = uncanonicalizeName(name);
+    const lines = [];
+    let line = "";
+    for (const word of text.split(/\s+/)) {
+      if (line && line.length + 1 + word.length <= maxChars) {
+        line += ` ${word}`;
+        continue;
+      }
+      if (line) lines.push(line);
+      line = "";
+      for (let i = 0; i < word.length; i += maxChars) {
+        const part = word.slice(i, i + maxChars);
+        if (i + maxChars < word.length) lines.push(part);
+        else line = part;
+      }
+    }
+    if (line || lines.length === 0) lines.push(line);
+    return lines;
+  }
+
+  // Horizontal labels outside the ring, split into left/right columns and
+  // pushed apart vertically so they never overlap; a leader line ties each
+  // label back to its arc.
+  function layoutLabels(nodes, lines, fontSize) {
+    const items = nodes.map((nd, k) => {
+      const mid = (nd.startSent + nd.endRecv) / 2;
+      const right = Math.sin(mid) >= -1e-9 && mid <= Math.PI + 1e-9;
+      const height = Math.max(1, lines[k]?.length || 1) * fontSize * 1.16;
+      return { k, mid, right, y: CY - R_LABEL * Math.cos(mid), height };
+    });
+    const minY = CY - R_RING1;
+    const maxY = CY + R_RING1;
+    const gap = fontSize * 0.08;
+    for (const side of [true, false]) {
+      const col = items.filter((it) => it.right === side).sort((a, b) => a.y - b.y);
+      for (let i = 0; i < col.length; i++) {
+        const item = col[i];
+        const prev = col[i - 1];
+        item.y = Math.max(item.y, minY + item.height / 2, prev ? prev.y + prev.height / 2 + gap + item.height / 2 : -Infinity);
+      }
+      for (let i = col.length - 1; i >= 0; i--) {
+        const item = col[i];
+        const next = col[i + 1];
+        item.y = Math.min(item.y, maxY - item.height / 2, next ? next.y - next.height / 2 - gap - item.height / 2 : Infinity);
+      }
+    }
+    return items.map((it) => {
+      const x = it.right ? W - 12 - LABEL_ROOM : 12 + LABEL_ROOM;
+      const from = polar(it.mid, R_RING1 + 2);
+      const to = { x: it.right ? x - 7 : x + 7, y: it.y };
+      return {
+        x,
+        y: it.y,
+        anchor: it.right ? "start" : "end",
+        line: `M ${f2(from)} L ${f2(to)}`,
+      };
+    });
+  }
+
+  $: model = buildModel(flow, includeSelf, compact, showCteMark);
+  $: totals = headerTotals(flow);
+  $: if (model && hoverNode != null && hoverNode >= model.nodes.length) hoverNode = null;
+  $: if (model == null) { hoverNode = null; hoverRibbon = null; }
+
+  function headerTotals(f) {
+    if (!f) return null;
+    const intra = f.intraTotal ?? 0;
+    return { intra, inter: Math.max(0, (f.totals?.total ?? 0) - intra) };
+  }
+
+  function buildModel(f, withSelf, _compact, markCte) {
+    if (!f || !Array.isArray(f.groups) || f.groups.length === 0) return null;
+    const sourceGroups = f.groups;
+    const sourceMatrix = f.matrix;
+    const n = sourceGroups.length;
+    const volume = sourceGroups.map((_, i) => {
+      let s = 0;
+      for (let j = 0; j < n; j++) {
+        const outgoing = i === j && !withSelf ? 0 : sourceMatrix[i][j];
+        const incoming = j === i && !withSelf ? 0 : sourceMatrix[j][i];
+        s += outgoing + incoming;
+      }
+      return s;
+    });
+
+    const ranked = sourceGroups
+      .map((_, i) => [volume[i], i])
+      .filter(([v]) => v > 0)
+      .sort((a, b) => b[0] - a[0])
+      .map(([, i]) => i);
+    const hasOthers = ranked.length > MAX_NODES;
+    const individualCount = hasOthers ? MAX_NODES - 1 : MAX_NODES;
+    const buckets = ranked.slice(0, individualCount).map((i) => ({ label: sourceGroups[i], members: [i] }));
+    if (hasOthers) buckets.push({ label: "Others", members: ranked.slice(individualCount), isOthers: true });
+
+    // Collapse the lower-ranked players into one visual node while retaining
+    // the distinction between transfers among those players and own-nation transfers.
+    const groups = buckets.map((b) => b.label);
+    const matrix = buckets.map(() => new Array(buckets.length).fill(0));
+    const ownCounts = buckets.map(() => 0);
+    const collapsedCounts = buckets.map(() => 0);
+    const sourceToBucket = new Map();
+    buckets.forEach((bucket, bi) => {
+      for (const gi of bucket.members) {
+        sourceToBucket.set(gi, bi);
+        ownCounts[bi] += sourceMatrix[gi][gi];
+      }
+    });
+    for (const [gi, bi] of sourceToBucket) {
+      for (const [gj, bj] of sourceToBucket) {
+        const count = sourceMatrix[gi][gj];
+        matrix[bi][bj] += count;
+        if (bi === bj && gi !== gj) collapsedCounts[bi] += count;
+      }
+    }
+    const eff = (gi, gj) => {
+      if (gi !== gj) return matrix[gi][gj];
+      return collapsedCounts[gi] + (withSelf ? ownCounts[gi] : 0);
+    };
+
+    let order = buckets.map((_, i) => i);
+
+    // Renormalise on the displayed matrix so each width matches a drawn flow.
+    const subSent = (gi, ord) => ord.reduce((s, gj) => s + eff(gi, gj), 0);
+    const subRecv = (gj, ord) => ord.reduce((s, gi) => s + eff(gi, gj), 0);
+    order = order.filter((gi) => subSent(gi, order) + subRecv(gi, order) > 0);
+    if (order.length < 1) return null;
+
+    const giToIdx = new Map(order.map((gi, k) => [gi, k]));
+    const count = order.length;
+    const sent = order.map((gi) => subSent(gi, order));
+    const recv = order.map((gi) => subRecv(gi, order));
+    const weightTotal = sent.reduce((a, b) => a + b, 0) + recv.reduce((a, b) => a + b, 0) || 1;
+    const usable = Math.PI * 2 - (GAP + HALF_GAP) * count;
+    const unit = usable / weightTotal; // radians per transfer, identical at both ends
+
+    const nodes = [];
+    let cursor = 0;
+    for (let k = 0; k < count; k++) {
+      const gi = order[k];
+      const startSent = cursor;
+      const endSent = startSent + sent[k] * unit;
+      const startRecv = endSent + (sent[k] && recv[k] ? HALF_GAP : 0);
+      const endRecv = startRecv + recv[k] * unit;
+      nodes.push({
+        gi, label: groups[gi], isOthers: buckets[gi].isOthers,
+        isCte: markCte && !buckets[gi].isOthers && !isNationCurrent(groups[gi]),
+        color: PALETTE[k % PALETTE.length],
+        startSent, endSent, startRecv, endRecv, sent: sent[k], recv: recv[k],
+      });
+      cursor = endRecv + GAP + (sent[k] && recv[k] ? 0 : HALF_GAP);
+    }
+
+    const ribbons = [];
+    for (const gi of order) for (const gj of order) {
+      const c = eff(gi, gj);
+      if (c > 0) ribbons.push({
+        gi, gj, count: c, self: gi === gj, key: `${gi}-${gj}`,
+        ownCount: gi === gj && withSelf ? ownCounts[gi] : 0,
+        collapsedCount: gi === gj ? collapsedCounts[gi] : 0,
+        isOthers: gi === gj && buckets[gi].isOthers,
+      });
+    }
+    if (ribbons.length === 0) return null;
+
+    // Allocate each ribbon inside its source's sent half and target's received
+    // half. Partners are ordered by clockwise distance (farthest first) so the
+    // ribbon to the nearest clockwise neighbour sits at the clockwise end —
+    // this keeps ribbons from one group fanning out without crossing.
+    // The self petal sits at the seam: end of sent / start of received.
+    const sentEntries = nodes.map(() => []);
+    const recvEntries = nodes.map(() => []);
+    for (const r of ribbons) {
+      if (r.self) continue;
+      const s = giToIdx.get(r.gi);
+      const t = giToIdx.get(r.gj);
+      sentEntries[s].push({ r, off: (t - s + count) % count });
+      recvEntries[t].push({ r, off: (s - t + count) % count });
+    }
+
+    const layOut = (entries, start, a0, a1) => {
+      entries.sort((a, b) => b.off - a.off);
+      let cur = start;
+      for (const e of entries) {
+        e.r[a0] = cur;
+        cur += unit * e.r.count;
+        e.r[a1] = cur;
+      }
+    };
+
+    for (let k = 0; k < count; k++) {
+      const node = nodes[k];
+      const self = ribbons.find((x) => x.self && giToIdx.get(x.gi) === k) || null;
+      const selfSpan = self ? unit * self.count : 0;
+      layOut(sentEntries[k], node.startSent, "sa0", "sa1");
+      layOut(recvEntries[k], node.startRecv + selfSpan, "ta0", "ta1");
+      if (self) {
+        self.sa0 = node.endSent - selfSpan;
+        self.sa1 = node.endSent;
+        self.ta0 = node.startRecv;
+        self.ta1 = node.startRecv + selfSpan;
+      }
+    }
+
+    for (const r of ribbons) {
+      const from = nodes[giToIdx.get(r.gi)];
+      const to = nodes[giToIdx.get(r.gj)];
+      r.colorFrom = from.color;
+      r.colorTo = to.color;
+      r.fromLabel = from.label;
+      r.toLabel = to.label;
+      r.reverse = r.self ? 0 : matrix[r.gj][r.gi];
+      const s = polar((r.sa0 + r.sa1) / 2, R_RIB);
+      const t = polar((r.ta0 + r.ta1) / 2, R_RIB);
+      r.grad = { x1: s.x, y1: s.y, x2: t.x, y2: t.y };
+      if (!r.self) r.path = ribbonPath(r);
+      else r.petal = selfPetal(r);
+    }
+
+    // Big ribbons first so small ones stay on top and remain hoverable.
+    const between = ribbons.filter((r) => !r.self).sort((a, b) => b.count - a.count);
+    const within = ribbons.filter((r) => r.self);
+
+    return { nodes, between, within, groups, matrix, ownCounts, collapsedCounts, hasOthers };
+  }
+
+  // Grow labels at narrow widths and wrap them to the available side columns.
+  $: labelFont = compact || wrapW <= 0
+    ? LABEL_FONT
+    : Math.min(26, Math.max(LABEL_FONT, (12 * W) / wrapW));
+  $: labelChars = Math.max(8, Math.min(24, Math.floor(LABEL_ROOM / (labelFont * 0.56))));
+  $: labelLines = model && !compact
+    ? model.nodes.map((nd) => wrapName(nd.label, Math.max(8, labelChars - (nd.isCte ? 2 : 0))))
+    : [];
+  $: labels = model && !compact ? layoutLabels(model.nodes, labelLines, labelFont) : [];
+
+  function pairsFor(m, gi, withSelf) {
+    const { groups, matrix } = m;
+    const out = [];
+    const inc = [];
+    let sentT = 0;
+    let recvT = 0;
+    for (let j = 0; j < groups.length; j++) {
+      if (j === gi) continue;
+      const o = matrix[gi][j];
+      const i = matrix[j][gi];
+      if (o > 0) { out.push({ name: groups[j], count: o }); sentT += o; }
+      if (i > 0) { inc.push({ name: groups[j], count: i }); recvT += i; }
+    }
+    out.sort((a, b) => b.count - a.count);
+    inc.sort((a, b) => b.count - a.count);
+    return {
+      out, inc, sentT, recvT,
+      self: withSelf ? m.ownCounts[gi] : 0,
+      collapsed: m.collapsedCounts[gi] || 0,
+    };
+  }
+
+  $: activeNode = model && hoverNode != null ? model.nodes[hoverNode] : null;
+  $: activePairs = activeNode && !hoverRibbon ? pairsFor(model, activeNode.gi, includeSelf) : null;
+  $: focusGi = hoverRibbon ? null : activeNode ? activeNode.gi : null;
+
+  function ribbonOpacity(r, focus, hr) {
+    if (hr) return r === hr ? 0.9 : 0.06;
+    if (focus == null) return r.self ? 0.7 : 0.55;
+    return r.gi === focus || r.gj === focus ? 0.85 : 0.06;
+  }
+
+  function nodeLit(nd, focus, hr) {
+    if (hr) return nd.gi === hr.gi || nd.gi === hr.gj;
+    return focus == null || focus === nd.gi;
+  }
+
+  const plural = (c) => `${c} ${c === 1 ? words.one : words.many}`;
+
+  function trackPointer(e) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    px = e.clientX - rect.left;
+    py = e.clientY - rect.top;
+  }
+
+  function clearHover() {
+    hoverNode = null;
+    hoverRibbon = null;
+  }
+
+  const TIP_W = 240;
+  $: tipLeft = px + 16 + TIP_W > wrapW ? Math.max(0, px - 16 - TIP_W) : px + 16;
+  $: tipTop = Math.max(0, Math.min(py + 12, wrapH - tipH - 4));
+</script>
+
+<div>
+  <div class="mt-2 mb-2">
+    <div class="flex min-h-7 items-center justify-between gap-3">
+      <h2 class="text-xl font-semibold font-sans text-gray-800 dark:text-gray-200">{title}</h2>
+      <label
+        class="inline-flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300 cursor-pointer select-none"
+        title="A player can own multiple nations; these transfers happen between that player's own nations."
+      >
+        <input type="checkbox" bind:checked={includeSelf} class="w-3.5 h-3.5 rounded accent-gray-600 dark:accent-indigo-400" />
+        Own-nation transfers
+      </label>
+    </div>
+  </div>
+
+  {#if !model}
+    <p class="text-sm text-gray-500 dark:text-gray-400">
+      {#if !includeSelf && totals && totals.intra > 0 && totals.inter === 0}
+        Only transfers between a player's own nations in this range. Enable “Own-nation transfers” to show them.
+      {:else}
+        {words.empty}
+      {/if}
+    </p>
+  {:else}
+    <div class="rounded-lg bg-white dark:bg-gray-800 shadow-sm p-2 sm:p-3">
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="relative w-full max-w-[900px] mx-auto"
+        bind:clientWidth={wrapW}
+        bind:clientHeight={wrapH}
+        on:mousemove={trackPointer}
+        on:mouseleave={clearHover}
+      >
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          class="block w-full h-auto text-white dark:text-gray-800"
+          role="img"
+          aria-label={`${title} chord diagram`}
+        >
+          <defs>
+            {#each model.between as r (r.key)}
+              <linearGradient id={`${uid}-rib-${r.key}`} gradientUnits="userSpaceOnUse" x1={r.grad.x1} y1={r.grad.y1} x2={r.grad.x2} y2={r.grad.y2}>
+                <stop offset="0%" stop-color={r.colorFrom} />
+                <stop offset="100%" stop-color={r.colorTo} />
+              </linearGradient>
+            {/each}
+            <pattern id={`${uid}-hatch`} width="5" height="5" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+              <line x1="0" y1="0" x2="0" y2="5" stroke="#000" stroke-opacity="0.35" stroke-width="2.2" />
+            </pattern>
+          </defs>
+
+          <!-- Between-player ribbons (stroke = card background for separation) -->
+          {#each model.between as r (r.key)}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <path
+              d={r.path}
+              fill={`url(#${uid}-rib-${r.key})`}
+              fill-opacity={ribbonOpacity(r, focusGi, hoverRibbon)}
+              stroke="currentColor"
+              stroke-width="0.6"
+              stroke-opacity="0.6"
+              class="transition-[fill-opacity] duration-150"
+              on:mouseenter={() => (hoverRibbon = r)}
+              on:mouseleave={() => { if (hoverRibbon === r) hoverRibbon = null; }}
+            ></path>
+          {/each}
+
+          <!-- Own-nation petals, drawn over the ribbons -->
+          {#each model.within as r (r.key)}
+            {@const op = ribbonOpacity(r, focusGi, hoverRibbon)}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <path
+              d={r.petal.path}
+              fill={r.colorFrom}
+              fill-opacity={op}
+              stroke="currentColor"
+              stroke-width="1.2"
+              class="transition-[fill-opacity] duration-150"
+              on:mouseenter={() => (hoverRibbon = r)}
+              on:mouseleave={() => { if (hoverRibbon === r) hoverRibbon = null; }}
+            ></path>
+            {#if op > 0.8 && r.petal.roomy}
+              <text x={r.petal.lx} y={r.petal.ly} text-anchor="middle" dominant-baseline="central" font-size="11" font-weight="700" fill="#fff" class="font-sans select-none pointer-events-none tabular-nums">
+                {r.count}
+              </text>
+            {/if}
+          {/each}
+
+          <!-- Player arcs: solid = sent, hatched = received -->
+          {#each model.nodes as nd, k (nd.gi)}
+            {@const lit = nodeLit(nd, focusGi, hoverRibbon)}
+            {@const lb = labels[k]}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <g
+              class="cursor-pointer"
+              on:mouseenter={() => { hoverNode = k; hoverRibbon = null; }}
+              on:mouseleave={() => { if (hoverNode === k) hoverNode = null; }}
+            >
+              <path d={sectorPath(nd.startSent, nd.endRecv, R_RIB, R_RING1 + 8)} fill="transparent"></path>
+              {#if nd.endSent > nd.startSent}
+                <path d={sectorPath(nd.startSent, nd.endSent, R_RING0, R_RING1)} fill={nd.color} opacity={lit ? 1 : 0.3} class="transition-opacity duration-150"></path>
+              {/if}
+              {#if nd.endRecv > nd.startRecv}
+                <g opacity={lit ? 1 : 0.3} class="transition-opacity duration-150">
+                  <path d={sectorPath(nd.startRecv, nd.endRecv, R_RING0, R_RING1)} fill={nd.color} fill-opacity="0.5"></path>
+                  <path d={sectorPath(nd.startRecv, nd.endRecv, R_RING0, R_RING1)} fill={`url(#${uid}-hatch)`}></path>
+                </g>
+              {/if}
+              {#if !compact}
+                <path d={labels[k].line} fill="none" stroke={nd.color} stroke-width="1" stroke-opacity={lit ? 0.7 : 0.25}></path>
+                <text
+                  x={labels[k].x}
+                  y={labels[k].y}
+                  text-anchor={labels[k].anchor}
+                  dominant-baseline="central"
+                  fill={nd.color}
+                  font-size={labelFont}
+                  font-weight={focusGi === nd.gi ? 700 : 600}
+                  opacity={lit ? 1 : 0.4}
+                  class="font-sans select-none transition-opacity duration-150"
+                >
+                  <title>{uncanonicalizeName(nd.label)}</title>
+                  {#each labelLines[k] as line, i}
+                    <tspan x={labels[k].x} dy={i === 0 && labelLines[k].length > 1 ? -labelFont * 0.55 * (labelLines[k].length - 1) : i > 0 ? labelFont * 1.1 : 0}>
+                      {#if i === 0 && nd.isCte}<tspan fill="#dc2626">&#xe000;&#x2009;</tspan>{/if}{line}
+                    </tspan>
+                  {/each}
+                </text>
+              {/if}
+            </g>
+          {/each}
+        </svg>
+
+        {#if !compact && (hoverRibbon || (activeNode && activePairs))}
+          <div
+            class="pointer-events-none absolute z-10 rounded-md border border-gray-200 dark:border-gray-700 bg-white/95 dark:bg-gray-900/95 shadow-lg px-3 py-2 text-xs"
+            style={`left:${tipLeft}px; top:${tipTop}px; width:${TIP_W}px`}
+            bind:offsetHeight={tipH}
+          >
+            {#if hoverRibbon}
+              {@const r = hoverRibbon}
+              {#if r.self}
+                <div class="flex items-center gap-1.5 font-semibold text-gray-900 dark:text-gray-100">
+                  <span class="w-2.5 h-2.5 rounded-full shrink-0" style={`background:${r.colorFrom}`}></span>
+                  <span class="truncate">{uncanonicalizeName(r.fromLabel)}</span>
+                </div>
+                {#if r.isOthers}
+                  <div class="mt-1 text-gray-600 dark:text-gray-300">Within Others: <span class="font-semibold tabular-nums">{plural(r.count)}</span></div>
+                  {#if r.collapsedCount > 0}
+                    <div class="text-gray-500 dark:text-gray-400">{plural(r.collapsedCount)} between different players</div>
+                  {/if}
+                  {#if r.ownCount > 0}
+                    <div class="text-gray-500 dark:text-gray-400">{plural(r.ownCount)} between own nations</div>
+                  {/if}
+                {:else}
+                  <div class="mt-1 text-gray-600 dark:text-gray-300">Between own nations: <span class="font-semibold tabular-nums">{plural(r.count)}</span></div>
+                {/if}
+              {:else}
+                <div class="flex items-center gap-1.5 font-semibold text-gray-900 dark:text-gray-100 min-w-0">
+                  <span class="w-2.5 h-2.5 rounded-full shrink-0" style={`background:${r.colorFrom}`}></span>
+                  <span class="truncate">{uncanonicalizeName(r.fromLabel)}</span>
+                </div>
+                <div class="flex items-center gap-1.5 font-semibold text-gray-900 dark:text-gray-100 min-w-0">
+                  <span class="w-2.5 text-center shrink-0 text-gray-400">↓</span>
+                  <span class="tabular-nums font-normal text-gray-600 dark:text-gray-300">{plural(r.count)}</span>
+                </div>
+                <div class="flex items-center gap-1.5 font-semibold text-gray-900 dark:text-gray-100 min-w-0">
+                  <span class="w-2.5 h-2.5 rounded-full shrink-0" style={`background:${r.colorTo}`}></span>
+                  <span class="truncate">{uncanonicalizeName(r.toLabel)}</span>
+                </div>
+                {#if r.reverse > 0}
+                  <div class="mt-1 pt-1 border-t border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400">
+                    and {plural(r.reverse)} back
+                  </div>
+                {/if}
+              {/if}
+            {:else}
+              <div class="flex items-center gap-1.5 mb-1">
+                <span class="w-2.5 h-2.5 rounded-full shrink-0" style={`background:${activeNode.color}`}></span>
+                <span class="font-semibold text-gray-900 dark:text-gray-100 truncate">{uncanonicalizeName(activeNode.label)}</span>
+              </div>
+              <div class="text-[11px] text-gray-500 dark:text-gray-400 tabular-nums mb-1.5">
+                {`${activePairs.sentT} sent to shown players · ${activePairs.recvT} received from shown players` + (activePairs.self > 0 ? ` · ${activePairs.self} between own nations` : "")}
+              </div>
+              {#each [[words.to, activePairs.out], [words.from, activePairs.inc]] as [heading, list]}
+                <div class="mt-1">
+                  <div class="text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500">{heading} ({list.length})</div>
+                  {#if list.length === 0}
+                    <div class="text-gray-400 dark:text-gray-500 italic">No players</div>
+                  {:else}
+                    <ul>
+                      {#each list.slice(0, LIST_MAX) as e}
+                        <li class="flex items-baseline justify-between gap-2">
+                          <span class="truncate text-gray-700 dark:text-gray-200">{uncanonicalizeName(e.name)}</span>
+                          <span class="tabular-nums text-gray-500 dark:text-gray-400">{e.count}</span>
+                        </li>
+                      {/each}
+                    </ul>
+                    {#if list.length > LIST_MAX}
+                      <div class="text-[10px] text-gray-400 dark:text-gray-500">+{list.length - LIST_MAX} more</div>
+                    {/if}
+                  {/if}
+                </div>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+      </div>
+      {#if compact}
+        <div class="mt-1 border-t border-gray-200 dark:border-gray-700 pt-1 sm:hidden" aria-label="Top players and Others in the diagram">
+          <div class="grid grid-cols-2 gap-x-3 gap-y-0">
+          {#each model.nodes as nd, k (nd.gi)}
+            <button
+              type="button"
+              aria-pressed={hoverNode === k}
+              on:click={() => { hoverNode = hoverNode === k ? null : k; hoverRibbon = null; }}
+              class="flex min-w-0 items-start gap-1.5 rounded px-1 py-0.5 text-left text-sm font-semibold leading-snug transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 {hoverNode === k ? 'bg-gray-100 dark:bg-gray-700/70' : ''}"
+              style={`color:${nd.color}`}
+            >
+              <span class="mt-1.5 size-2 shrink-0 rounded-full" style={`background:${nd.color}`}></span>
+              <span class="min-w-0 break-words">
+                {#if nd.isCte}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
+                {uncanonicalizeName(nd.label)}
+              </span>
+            </button>
+          {/each}
+          </div>
+        </div>
+        {#if activeNode && activePairs}
+          <div class="mt-1 rounded-md bg-gray-100 dark:bg-gray-700/70 px-2 py-1.5 text-xs leading-4 text-gray-700 dark:text-gray-200 sm:hidden">
+            <div class="mb-1 truncate font-semibold">{uncanonicalizeName(activeNode.label)}</div>
+            <div class={`grid gap-x-3 ${activePairs.out.length > 0 && activePairs.inc.length > 0 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              {#each [["To", activePairs.out], ["From", activePairs.inc]] as [heading, list]}
+                {#if list.length > 0}
+                <div class="min-w-0">
+                  <div class="mb-0.5 text-[10px] font-bold uppercase leading-3 tracking-wide text-gray-500 dark:text-gray-400">{heading}</div>
+                  {#each list as e}
+                    <div class="flex h-4 items-center justify-between gap-1">
+                      <span class="min-w-0 truncate">{uncanonicalizeName(e.name)}</span>
+                      <span class="shrink-0 tabular-nums">{e.count}</span>
+                    </div>
+                  {/each}
+                </div>
+                {/if}
+              {/each}
+            </div>
+            {#if activePairs.self > 0}<div class="mt-1 border-t border-gray-300 pt-1 tabular-nums dark:border-gray-600">Own nations: {activePairs.self}</div>{/if}
+            {#if activeNode.isOthers && activePairs.collapsed > 0}<div class="mt-1 border-t border-gray-300 pt-1 tabular-nums dark:border-gray-600">Others: {activePairs.collapsed}</div>{/if}
+          </div>
+        {/if}
+      {/if}
+    </div>
+    <div class="mx-auto max-w-[900px] px-1 pt-2 text-xs text-gray-500 dark:text-gray-400">
+      <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <div class="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+          <span>Between players: <strong class="font-semibold text-gray-700 dark:text-gray-200">{totals?.inter ?? 0}</strong> {words.many}</span>
+          {#if totals?.intra > 0}
+            <span>Own nations: <strong class="font-semibold text-gray-700 dark:text-gray-200">{totals.intra}</strong> {words.many}</span>
+          {/if}
+        </div>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Diagram key">
+          <span class="inline-flex items-center gap-1"><span class="inline-block h-2.5 w-4 rounded-sm bg-gray-500"></span>Sent</span>
+          <span class="inline-flex items-center gap-1"><span class="inline-block h-2.5 w-4 rounded-sm border border-gray-400 bg-[repeating-linear-gradient(45deg,transparent,transparent_2px,#9ca3af_2px,#9ca3af_3px)]"></span>Received</span>
+        </div>
+      </div>
+    </div>
+  {/if}
+</div>

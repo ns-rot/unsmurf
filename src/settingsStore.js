@@ -28,6 +28,7 @@ const settingsSchema = {
   showSource:         { type: "boolean", default: false },
   sortMode:           { type: "enum", values: ["classic", "natural", "context"], default: "context" },
   enableRightClickPopup: { type: "boolean", default: true },
+  cardLinkTarget:     { type: "enum", values: ["lookup", "nationstates"], default: "lookup" },
 };
 
 const defaultSettings = Object.fromEntries(

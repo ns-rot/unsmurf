@@ -22,6 +22,12 @@
   export let onZoom = null;
   export let onResetZoom = null;
   export let onShowAll = null;
+  export let outboundTitle = "Sent / Sold";
+  export let inboundTitle = "Received / Purchased";
+  export let showHeaders = true;
+  export let rollingAverage = null;
+  export let showBackgroundSeries = true;
+  export let avgPriceMode = false;
 
   const SIZE_KEY_COUNTS = [1, 10, 100];
 
@@ -181,19 +187,21 @@
   });
 </script>
 
-<div class="mt-6">
+<div class={showHeaders ? "mt-6" : ""}>
   {#if loading}
     <LoadingTable title="Trade Activity" content="Loading data..." />
   {:else if hasAnyRecords}
-    <h2 class="text-xl font-semibold font-sans mt-2 mb-2 text-gray-800 dark:text-gray-200">
-      Trade Activity
-    </h2>
+    {#if showHeaders}
+      <h2 class="text-xl font-semibold font-sans mt-2 mb-2 text-gray-800 dark:text-gray-200">
+        Trade Activity
+      </h2>
+    {/if}
 
     <!-- Separate Sent/Sold and Received/Purchased Plots -->
     <div class="grid grid-cols-1 {showOutbound && showInbound ? 'lg:grid-cols-2' : ''} gap-2.5 md:gap-4">
       {#if showOutbound}
         <TradePlotCanvas
-          title="Sent / Sold"
+          title="{outboundTitle}"
           side="outbound"
           paidBuckets={outboundAgg.paidBuckets}
           giftBuckets={outboundAgg.giftBuckets}
@@ -223,12 +231,16 @@
           {onZoom}
           {onResetZoom}
           {onShowAll}
+          {showHeaders}
+          {rollingAverage}
+          {showBackgroundSeries}
+          {avgPriceMode}
         />
       {/if}
 
       {#if showInbound}
         <TradePlotCanvas
-          title="Received / Purchased"
+          title="{inboundTitle}"
           side="inbound"
           paidBuckets={inboundAgg.paidBuckets}
           giftBuckets={inboundAgg.giftBuckets}
@@ -258,6 +270,10 @@
           {onZoom}
           {onResetZoom}
           {onShowAll}
+          {showHeaders}
+          {rollingAverage}
+          {showBackgroundSeries}
+          {avgPriceMode}
         />
       {/if}
     </div>
@@ -283,39 +299,41 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <div class="flex items-center gap-3">
-          <button
-            type="button"
-            on:click={() => { showVolume = !showVolume; }}
-            class="inline-flex items-center gap-1.5 transition focus:outline-none {showVolume
-              ? 'text-gray-600 dark:text-gray-300'
-              : 'opacity-40 line-through'}"
-          >
-            <span class="w-3 h-2 inline-block rounded-[2px] bg-slate-400/30 border-t border-slate-500/60"></span>
-            <span>Volume</span>
-          </button>
+        {#if showBackgroundSeries}
+          <div class="flex items-center gap-3">
+            <button
+              type="button"
+              on:click={() => { showVolume = !showVolume; }}
+              class="inline-flex items-center gap-1.5 transition focus:outline-none {showVolume
+                ? 'text-gray-600 dark:text-gray-300'
+                : 'opacity-40 line-through'}"
+            >
+              <span class="w-3 h-2 inline-block rounded-[2px] bg-slate-400/30 border-t border-slate-500/60"></span>
+              <span>Volume</span>
+            </button>
 
-          <button
-            type="button"
-            on:click={() => { showValue = !showValue; }}
-            class="inline-flex items-center gap-1.5 transition focus:outline-none {showValue
-              ? 'text-gray-600 dark:text-gray-300'
-              : 'opacity-40 line-through'}"
-          >
-            <svg class="w-3.5 h-2" viewBox="0 0 14 8" aria-hidden="true">
-              <line
-                x1="0"
-                y1="4"
-                x2="14"
-                y2="4"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-dasharray="3 2"
-              />
-            </svg>
-            <span>Value</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              on:click={() => { showValue = !showValue; }}
+              class="inline-flex items-center gap-1.5 transition focus:outline-none {showValue
+                ? 'text-gray-600 dark:text-gray-300'
+                : 'opacity-40 line-through'}"
+            >
+              <svg class="w-3.5 h-2" viewBox="0 0 14 8" aria-hidden="true">
+                <line
+                  x1="0"
+                  y1="4"
+                  x2="14"
+                  y2="4"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-dasharray="3 2"
+                />
+              </svg>
+              <span>Value</span>
+            </button>
+          </div>
+        {/if}
 
         <div class="flex items-center gap-2 text-[11px] text-gray-400 dark:text-gray-500 tabular-nums">
           {#each SIZE_KEY_COUNTS as sampleCount}

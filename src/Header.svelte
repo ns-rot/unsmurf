@@ -18,6 +18,10 @@
       subtitle: "Puppetmasters",
       description: "",
     },
+    card: {
+      subtitle: "Card Lookup",
+      description: "",
+    },
     qna: {
       subtitle: "Frequently asked questions",
       description: "How does this work?",

@@ -36,6 +36,7 @@
   import ReportPuppetPopup from "./ReportPuppetPopup.svelte";
   import QnA from "./QnA.svelte";
   import NationLinkPopup from "./NationLinkPopup.svelte";
+  import CardView from "./CardView.svelte";
 
 import {
   fetchData,
@@ -53,8 +54,12 @@ import {
 
   let mode = "cards";
 
-  let currentView = "trades"; // 'trades' or 'masters'
+  let currentView = "trades"; // 'trades' | 'masters' | 'qna' | 'card'
   let selectedMaster = "";
+
+  let cardId = "";
+  let cardName = "";
+  let cardSeason = "";
 
   let nationId = "";
   let loading = false;
@@ -380,6 +385,7 @@ import {
     document.addEventListener("touchmove", handleTouchMove, { passive: true });
     document.addEventListener("touchend", handleTouchEnd);
     document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("click", handleCardClick);
     mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     mediaQuery.addEventListener('change', (e) => {
       systemDark = e.matches;
@@ -389,6 +395,9 @@ import {
     const fromURL = getQueryParam("q");
     const viewFromURL = getQueryParam("v");
     const masterFromURL = getQueryParam("m");
+    const cardFromURL = getQueryParam("card");
+    const cardNameFromURL = getQueryParam("name");
+    const seasonFromURL = getQueryParam("s");
     
     if (window.visualViewport) {
       const updateViewport = () => {
@@ -414,6 +423,12 @@ import {
     } else if (viewFromURL === 'm' || masterFromURL) {
       currentView = 'masters';
       document.title = "Unsmurf | Puppetmasters";
+    } else if (viewFromURL === 'c' || viewFromURL === 'card') {
+      currentView = 'card';
+      if (cardFromURL) cardId = cardFromURL;
+      if (cardNameFromURL) cardName = cardNameFromURL;
+      if (seasonFromURL) cardSeason = seasonFromURL;
+      document.title = cardDocumentTitle(cardSeason, cardNameFromURL, cardId);
     }
 
     if (masterFromURL) {
@@ -443,6 +458,8 @@ import {
       setQueryParam("v", "m");
     } else if (currentView === "qna") {
       setQueryParam("v", "q");
+    } else if (currentView === "card") {
+      setQueryParam("v", "c");
     }
     setQueryParam("m", null);
     if (currentView === "masters") {
@@ -453,12 +470,19 @@ import {
       setQueryParam("ms", null);
       setQueryParam("m", null);
     }
+    if (currentView !== "card") {
+      setQueryParam("card", null);
+      setQueryParam("name", null);
+      setQueryParam("s", null);
+    }
     if (currentView === "trades") {
       document.title = nationId ? `Unsmurf | ${uncanonicalizeName(nationId)}` : "Unsmurf";
     } else if (currentView === "masters") {
       document.title = "Unsmurf | Puppetmasters";
     } else if (currentView === "qna") {
       document.title = "Unsmurf | Q&A";
+    } else if (currentView === "card") {
+      document.title = cardDocumentTitle(cardSeason, cardName, cardId);
     }
   }
 
@@ -474,6 +498,49 @@ import {
     if (currentView === 'masters') {
         document.title = "Unsmurf | Puppetmasters";
     }
+  }
+
+  function cardDocumentTitle(seasonValue, name, id) {
+    const season = String(seasonValue ?? "").trim();
+    const label = name ? uncanonicalizeName(canonicalizeName(name)) : (id ? `Card ${id}` : "");
+    if (!label) return "Unsmurf | Card Lookup";
+    return `Unsmurf | ${season ? `S${season} ` : ""}${label}`;
+  }
+
+  function handleCardSearch(name, seasonValue, id = "") {
+    const safeName = name ? canonicalizeName(name) : "";
+    const safeSeason = String(seasonValue ?? "").trim();
+    const safeId = String(id ?? "").trim();
+    currentView = "card";
+    cardName = safeName;
+    cardSeason = safeSeason;
+    cardId = safeId;
+    setQueryParam("v", "c");
+    setQueryParam("name", safeName || null);
+    setQueryParam("s", safeSeason || null);
+    setQueryParam("card", safeId || null);
+    setQueryParam("q", null);
+    document.title = cardDocumentTitle(safeSeason, safeName, safeId);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  // Route in-app card links (rendered by the detailed tables) without a reload.
+  function handleCardClick(e) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+      return;
+    }
+    const link = e.target?.closest?.("a[data-card]");
+    if (!link) return;
+    const href = link.getAttribute("href") || "";
+    const queryIndex = href.indexOf("?");
+    if (queryIndex === -1) return;
+    const params = new URLSearchParams(href.slice(queryIndex + 1));
+    const id = params.get("card");
+    const s = params.get("s");
+    const name = params.get("name");
+    if (!s || (!id && !name)) return;
+    e.preventDefault();
+    handleCardSearch(name || "", s, id || "");
   }
 
   $: selectedMasterPuppets = (selectedMaster && $settingsStore?.dataFetched) ? (() => { void masterToPuppetsCache; return listPuppets(selectedMaster).map(p => uncanonicalizeName(p)); })() : (selectedMaster ? (() => { void masterToPuppetsCache; return listPuppets(selectedMaster).map(p => uncanonicalizeName(p)); })() : []);
@@ -511,6 +578,7 @@ import {
     document.removeEventListener("touchmove", handleTouchMove);
     document.removeEventListener("touchend", handleTouchEnd);
     document.removeEventListener("keydown", handleKeyDown);
+    document.removeEventListener("click", handleCardClick);
     if (cleanupViewportListener) cleanupViewportListener();
   });
 </script>
@@ -528,7 +596,7 @@ import {
   class:sm:pt-[35vh]={centerContent}
 >
   <!-- Header -->
-  <Header mode={currentView === 'masters' ? 'masters' : currentView === 'qna' ? 'qna' : mode} />
+  <Header mode={currentView === 'masters' ? 'masters' : currentView === 'qna' ? 'qna' : currentView === 'card' ? 'card' : mode} />
 
   {#if currentView === 'trades'}
     <div class="w-full max-w-xl">
@@ -646,6 +714,8 @@ import {
     {/if}
   {:else if currentView === 'qna'}
     <QnA />
+  {:else if currentView === 'card'}
+    <CardView cardId={cardId} cardName={cardName} season={cardSeason} onSearch={handleCardSearch} />
   {/if}
 
   <!-- Global Config Overlay -->

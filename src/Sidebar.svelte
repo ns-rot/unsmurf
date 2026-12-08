@@ -58,6 +58,21 @@
         <circle cx="6.4" cy="6.4" r="2.2" />
       </svg>
     </button>
+
+    <!-- Card Icon -->
+    <button
+      on:click={() => setView("card")}
+      class="w-10 h-10 flex items-center justify-center rounded-full transition-all duration-200 {currentView ===
+      'card'
+        ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-md'
+        : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-300 dark:hover:bg-gray-700'}"
+      aria-label="Card Search"
+      title="Card Search"
+    >
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+        <path fill-rule="evenodd" d="M7 2.5h10A2.5 2.5 0 0 1 19.5 5v14a2.5 2.5 0 0 1-2.5 2.5H7A2.5 2.5 0 0 1 4.5 19V5A2.5 2.5 0 0 1 7 2.5z M11 6.5h2V10h3.5v2H13v3.5h-2V12H7.5v-2H11z" />
+      </svg>
+    </button>
   </div>
 
   <!-- Bottom Section: QnA + Settings -->
@@ -135,6 +150,21 @@
         <circle cx="6.4" cy="17.6" r="2.2" />
         <circle cx="4" cy="12" r="2.2" />
         <circle cx="6.4" cy="6.4" r="2.2" />
+      </svg>
+    </button>
+
+    <!-- Card icon -->
+    <button
+      on:click={() => setView("card")}
+      class="w-10 h-10 flex items-center justify-center rounded-full transition-all duration-200 {currentView ===
+      'card'
+        ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-md'
+        : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-300 dark:hover:bg-gray-700'}"
+      aria-label="Card Search"
+      title="Card Search"
+    >
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+        <path fill-rule="evenodd" d="M7 2.5h10A2.5 2.5 0 0 1 19.5 5v14a2.5 2.5 0 0 1-2.5 2.5H7A2.5 2.5 0 0 1 4.5 19V5A2.5 2.5 0 0 1 7 2.5z M11 6.5h2V10h3.5v2H13v3.5h-2V12H7.5v-2H11z" />
       </svg>
     </button>
   </div>

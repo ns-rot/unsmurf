@@ -1517,6 +1517,79 @@ export function buildVolumeValueSeries(buckets, period, domainMin, domainMax) {
 }
 
 /**
+ * Build a rolling average of the paid selling price over a fixed number of
+ * trades. Each output point averages the `windowTrades` trades centred on a
+ * sampled trade (so a busy period averages a short span of time, a sparse
+ * period a longer one).
+ * @param {Array<object>} records - raw trade records (with `timestamp`, `price`)
+ * @param {number} [windowTrades] - number of trades in the averaging window
+ * @param {number} [maxPoints] - cap on output points (keeps redraws cheap)
+ * @returns {Array<{ timeCenter: number, avgPrice: number, count: number }>}
+ */
+export function buildRollingAverage(records, windowTrades = 20, maxPoints = 240) {
+  if (!Array.isArray(records) || records.length === 0) return [];
+  const pts = [];
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    const ts = r ? (typeof r.timestamp === "number" ? r.timestamp : r.ts) : NaN;
+    if (r && typeof ts === "number" && Number.isFinite(ts) && r.price > 0) {
+      pts.push({ ts, price: r.price });
+    }
+  }
+  if (pts.length === 0) return [];
+  pts.sort((a, b) => a.ts - b.ts);
+
+  const n = pts.length;
+  const win = Math.max(1, Math.min(windowTrades, n));
+  const half = Math.floor(win / 2);
+
+  const prefix = new Array(n + 1);
+  prefix[0] = 0;
+  for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + pts[i].price;
+
+  const samples = Math.min(maxPoints, n);
+  const out = [];
+  for (let s = 0; s < samples; s++) {
+    const idx = samples === 1 ? 0 : Math.round((s * (n - 1)) / (samples - 1));
+    let lo = idx - half;
+    let hi = lo + win;
+    if (lo < 0) { lo = 0; hi = Math.min(n, win); }
+    if (hi > n) { hi = n; lo = Math.max(0, n - win); }
+    const count = hi - lo;
+    if (count <= 0) continue;
+    out.push({
+      timeCenter: pts[idx].ts,
+      avgPrice: (prefix[hi] - prefix[lo]) / count,
+      count,
+    });
+  }
+  return out;
+}
+
+/**
+ * Look up the rolling-average value nearest to a given timestamp.
+ * @param {Array<{ timeCenter: number, avgPrice: number }>} series
+ * @param {number} ts
+ * @returns {number|null}
+ */
+export function findRollingAverageAt(series, ts) {
+  if (!Array.isArray(series) || series.length === 0 || !Number.isFinite(ts)) return null;
+  let lo = 0;
+  let hi = series.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (series[mid].timeCenter < ts) lo = mid + 1;
+    else hi = mid;
+  }
+  let best = series[lo];
+  if (lo > 0) {
+    const prev = series[lo - 1];
+    if (Math.abs(prev.timeCenter - ts) <= Math.abs(best.timeCenter - ts)) best = prev;
+  }
+  return best && Number.isFinite(best.avgPrice) ? best.avgPrice : null;
+}
+
+/**
  * Map a background metric (`volume` or `value`) onto Y coordinates using `log1p` or `linear` scaling.
  */
 export function mapMetricToY(val, maxVal, topY, bottomY, scaleMode = "log") {

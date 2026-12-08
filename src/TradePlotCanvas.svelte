@@ -50,6 +50,10 @@
   export let onZoom = null;
   export let onResetZoom = null;
   export let onShowAll = null;
+  export let rollingAverage = null;
+  export let showHeaders = true;
+  export let showBackgroundSeries = true;
+  export let avgPriceMode = false;
 
   const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -106,8 +110,8 @@
   $: chartHeight = lowestBottom + 24;
 
   $: lineTop = paidBottom - (paidBottom - paidTop) * 0.55;
-  $: showVolAxis = showPaidArea && showVolume && sharedMaxVolume > 0;
-  $: showValAxis = showPaidArea && showValue && sharedMaxValue > 0;
+  $: showVolAxis = showPaidArea && showBackgroundSeries && showVolume && sharedMaxVolume > 0;
+  $: showValAxis = showPaidArea && showBackgroundSeries && showValue && sharedMaxValue > 0;
   $: showRightAxis = showVolAxis || showValAxis;
   $: rightMargin = showRightAxis ? (containerWidth < 420 ? 48 : 58) : 12;
 
@@ -159,6 +163,16 @@
     return bankBuckets;
   })();
 
+  $: projectedAverage = (() => {
+    if (!rollingAverage || rollingAverage.length === 0) return [];
+    const out = new Array(rollingAverage.length);
+    for (let i = 0; i < rollingAverage.length; i++) {
+      const p = rollingAverage[i];
+      out[i] = { x: displayXScale.toX(p.timeCenter), y: paidYScale.toY(p.avgPrice) };
+    }
+    return out;
+  })();
+
   $: activeBucket = hoveredBucket || pinnedBucket;
   $: activePeriodPoint = activeBucket?.kind === "paid"
     ? findSeriesPointAtTs(paidSeries, activeBucket.timeCenter)
@@ -184,12 +198,13 @@
       paidDots: projectedPaid,
       giftDots: projectedGifts,
       bankDots: projectedBank,
+      average: projectedAverage,
       series: paidSeries,
       maxVol: sharedMaxVolume,
       maxVal: sharedMaxValue,
       maxBank: sharedMaxBank,
-      drawVol: showVolume,
-      drawVal: showValue,
+      drawVol: showVolume && showBackgroundSeries,
+      drawVal: showValue && showBackgroundSeries,
       scaleMode,
       pal: palette,
       dark: isDark,
@@ -385,6 +400,29 @@
         ctx.restore();
       }
 
+      ctx.restore();
+    }
+
+    // 1.5 Rolling average of paid selling price (behind the trade dots)
+    if (state.sPaidArea && state.average && state.average.length > 1) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(state.pLeft, state.pTop, plotWidth, state.pBottom - state.pTop);
+      ctx.clip();
+      const avgStroke = state.midnight
+        ? "#FACC15"
+        : state.dark
+          ? "#FBBF24"
+          : "#B45309";
+      ctx.beginPath();
+      traceSmoothPath(ctx, state.average);
+      ctx.lineWidth = 2;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.strokeStyle = avgStroke;
+      ctx.globalAlpha = 0.9;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
       ctx.restore();
     }
 
@@ -910,16 +948,18 @@
 </script>
 
 <div>
-  <div class="trade-plot-header px-3 py-2.5 bg-gray-300 dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-    <span class="font-bold text-base">{title}</span>
-    {#if headerSummary}
-      <span class="text-xs font-normal text-gray-600 dark:text-gray-400 tabular-nums">
-        {headerSummary}
-      </span>
-    {/if}
-  </div>
+  {#if showHeaders}
+    <div class="trade-plot-header px-3 py-2.5 bg-gray-300 dark:bg-gray-950 text-gray-900 dark:text-gray-100 rounded-lg flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+      <span class="font-bold text-base">{title}</span>
+      {#if headerSummary}
+        <span class="text-xs font-normal text-gray-600 dark:text-gray-400 tabular-nums">
+          {headerSummary}
+        </span>
+      {/if}
+    </div>
+  {/if}
 
-  <div class="trade-plot-card mt-2 bg-white dark:bg-gray-800 rounded-lg px-2 py-2.5 sm:px-3 sm:py-3">
+  <div class="{showHeaders ? 'mt-2' : ''} trade-plot-card bg-white dark:bg-gray-800 rounded-lg px-2 py-2.5 sm:px-3 sm:py-3">
     <div
       use:observeChartWidth
       class="relative w-full select-none"
@@ -1230,9 +1270,11 @@
               </div>
               {#if activeBucket.count > 1}
                 <div class="flex items-baseline justify-between gap-3">
-                  <span class="text-[11px] text-gray-500 dark:text-gray-400 shrink-0">Total</span>
+                  <span class="text-[11px] text-gray-500 dark:text-gray-400 shrink-0">{avgPriceMode ? "Avg price" : "Total"}</span>
                   <span class="font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">
-                    {formatTooltipPrice(activeBucket.sumPrice)} bank
+                    {avgPriceMode
+                      ? `${formatTooltipPrice(activeBucket.sumPrice / activeBucket.count)} bank`
+                      : `${formatTooltipPrice(activeBucket.sumPrice)} bank`}
                   </span>
                 </div>
               {/if}
@@ -1320,7 +1362,11 @@
             <div class="px-3 py-1.5 bg-gray-50 dark:bg-gray-900/60 midnight:!bg-[#0f1115] border-t border-gray-200/80 dark:border-gray-700/80 midnight:!border-gray-800 flex items-baseline justify-between gap-2 text-[11px] tabular-nums">
               <span class="text-gray-400 dark:text-gray-500 shrink-0">Period total</span>
               <span class="text-gray-600 dark:text-gray-300 font-medium truncate">
-                {activePeriodPoint.volume.toLocaleString()} trades{activePeriodPoint.value > 0 ? ` · ${formatTooltipPrice(activePeriodPoint.value)} bank` : ""}
+                {activePeriodPoint.volume.toLocaleString()} trades{activePeriodPoint.value > 0
+                  ? ` · ${avgPriceMode
+                    ? `${formatTooltipPrice(activePeriodPoint.value / activePeriodPoint.volume)} avg`
+                    : `${formatTooltipPrice(activePeriodPoint.value)} bank`}`
+                  : ""}
               </span>
             </div>
           {/if}
@@ -1343,9 +1389,11 @@
             </div>
             {#if hoveredSeriesPoint.value > 0}
               <div class="flex items-baseline justify-between gap-3">
-                <span class="text-gray-500 dark:text-gray-400 shrink-0">Value</span>
+                <span class="text-gray-500 dark:text-gray-400 shrink-0">{avgPriceMode ? "Avg price" : "Value"}</span>
                 <span class="font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">
-                  {formatTooltipPrice(hoveredSeriesPoint.value)} bank
+                  {avgPriceMode
+                    ? `${formatTooltipPrice(hoveredSeriesPoint.value / hoveredSeriesPoint.volume)} bank`
+                    : `${formatTooltipPrice(hoveredSeriesPoint.value)} bank`}
                 </span>
               </div>
             {/if}

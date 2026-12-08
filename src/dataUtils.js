@@ -10,6 +10,7 @@ import {
 } from "./settingsUtils";
 import { useSettings } from "./settingsStore";
 import { createVersionedStorage } from "./storageUtils";
+import { findRollingAverageAt } from "./tradePlotUtils.js";
 import {
   findPuppetmaster,
   isNationCurrent,
@@ -160,6 +161,104 @@ export async function fetchData(role, nationId, forceRefresh = false) {
   }
 }
 
+// Fetch all trades for a single card (card_id + season) from the Maki API.
+export async function fetchCardData(cardId, season, forceRefresh = false) {
+  const cacheKey = `unsmurf_cache_card_${cardId}_${season}`;
+  const CACHE_DURATION = 6 * 60 * 60 * 1000; // 6 hours
+
+  if (!forceRefresh) {
+    const cached = localStorage.getItem(cacheKey);
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached);
+        if (Date.now() - parsed.timestamp < CACHE_DURATION) {
+          return { trades: parsed.data, cacheTime: parsed.timestamp };
+        }
+      } catch (e) {
+        console.error("Error parsing card cache", e);
+      }
+    }
+  }
+
+  const url = `https://maki.kractero.com/api/trades?limit=-1&cardid=${encodeURIComponent(cardId)}&season=${encodeURIComponent(season)}&category=All&sortval=Timestamp&sortorder=Desc`;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) {
+      console.error(`Failed to fetch card data:`, response.status);
+      return { trades: [], cacheTime: null };
+    }
+    const data = await response.json();
+    const trades = data.trades || [];
+
+    try {
+      localStorage.setItem(
+        cacheKey,
+        JSON.stringify({ timestamp: Date.now(), data: trades })
+      );
+    } catch (e) {
+      console.error("Failed to save card data to localStorage", e);
+    }
+
+    return { trades, cacheTime: Date.now() };
+  } catch (err) {
+    console.error(`Error fetching card data:`, err);
+    return { trades: [], cacheTime: null };
+  }
+}
+
+// Resolve a card (nation name + optional season) to its numeric card id and the
+// concrete season via the Nagi card API (CORS-friendly JSON). If the requested
+// season is unavailable, fall back to the newest season in which it has a card.
+// Returns { id, season } or null when the nation has no card.
+export async function resolveCardId(name, season) {
+  if (!name) return null;
+  const canonical = canonicalizeName(name);
+  const s = String(season ?? "").trim();
+  const baseUrl = `https://nagi.rotenaple.com/api/card/${encodeURIComponent(canonical)}`;
+  const cardFrom = async (url) => {
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data?.card || (Array.isArray(data?.seasons) ? data.seasons[0] : null);
+  };
+  try {
+    // If Nagi has no card for the requested season, its name lookup returns
+    // the newest season that is available for that nation.
+    const card = (s
+      ? await cardFrom(`${baseUrl}/season/${encodeURIComponent(s)}`)
+      : null) || await cardFrom(baseUrl);
+    const cardid = card?.cardid;
+    if (cardid == null) return null;
+    return {
+      id: String(cardid),
+      season: card?.season != null ? String(card.season) : (s || ""),
+    };
+  } catch (err) {
+    console.error("Error resolving card id:", err);
+    return null;
+  }
+}
+
+// Resolve an ID-only card URL to an available season. Nagi's card-ID endpoint
+// returns seasons newest-first; prefer the requested season if it exists.
+export async function resolveCardSeason(cardId, season) {
+  const id = String(cardId ?? "").trim();
+  if (!id) return null;
+  try {
+    const response = await fetch(`https://nagi.rotenaple.com/api/card/id/${encodeURIComponent(id)}`);
+    if (!response.ok) return null;
+    const data = await response.json();
+    const seasons = Array.isArray(data?.seasons) ? data.seasons : (data?.card ? [data.card] : []);
+    const requestedSeason = String(season ?? "").trim();
+    const card = seasons.find((entry) => String(entry?.season ?? "") === requestedSeason) || seasons[0];
+    if (card?.cardid == null || card?.season == null) return null;
+    return { id: String(card.cardid), season: String(card.season) };
+  } catch (err) {
+    console.error("Error resolving card season:", err);
+    return null;
+  }
+}
+
 // Build columns and rows
 export function makeTallyColumns(tally) {
   const totalCount = tally.reduce((sum, [_n, c]) => sum + c, 0);
@@ -229,7 +328,8 @@ export function makeRows(
   role,
   filterCondition,
   includePrice,
-  context
+  context,
+  includeCard = true
 ) {
   return records.filter(filterCondition).map((r) => {
     let cte = "";
@@ -241,8 +341,14 @@ export function makeRows(
         target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name="${r[role] || "N/A"}">${nationDisplay}</a>`;
     const seasonText = `S${r.season}`;
     const cardNameDisplay = formatNationName(r.card_name || r.card_id);
-    const cardUrl = `https://www.nationstates.net/page=deck/card=${r.card_id}/season=${r.season}`;
     const settings = useSettings();
+    const openInLookup = settings.cardLinkTarget !== "nationstates";
+    const cardNsUrl = `https://www.nationstates.net/page=deck/card=${r.card_id}/season=${r.season}`;
+    const cardUrl = openInLookup
+      ? (r.card_name
+        ? `?v=c&card=${r.card_id}&s=${r.season}&name=${encodeURIComponent(canonicalizeName(r.card_name))}`
+        : `?v=c&card=${r.card_id}&s=${r.season}`)
+      : cardNsUrl;
     const rarityCategory = r.category || "C";
 
     // Conditionally cast "E" to "E1" based on the `redEpics` setting
@@ -268,7 +374,9 @@ export function makeRows(
       rarityClass = `bg-rarity-${normalizedRarity} dark:bg-rarityDark-${normalizedRarity}`;
     }
 
-    const displayCardLink = `<a href="${cardUrl}" target="_blank" rel="noopener noreferrer">${displayCardLinkContent}</a>`;
+    const displayCardLink = openInLookup
+      ? `<a href="${cardUrl}" data-card="true">${displayCardLinkContent}</a>`
+      : `<a href="${cardUrl}" target="_blank" rel="noopener noreferrer">${displayCardLinkContent}</a>`;
 
     const { formatted, relative } = formatDate(r.timestamp);
 
@@ -296,12 +404,15 @@ export function makeRows(
         value: `${nationLink}${puppetMasterText ? `<br>${puppetMasterText}` : ""}`, // Add puppet master info below nation name
         copy: `${r[role] || "N/A"}${puppetMasterName ? `\n${puppetMasterName}` : ""}`,
       },
-      {
+    ];
+
+    if (includeCard) {
+      row.push({
         value: displayCardLink,
         class: rarityClass,
         copy: `${seasonText} ${r.card_name || r.card_id}`,
-      },
-    ];
+      });
+    }
 
     // Conditionally add the price column only if `includePrice` is true
     if (includePrice) {
@@ -351,6 +462,190 @@ export function makeGiftRows(records, role, context) {
     false,
     context
   ); // Exclude price
+}
+
+// Card view: each trade involves both a buyer and a seller, so the two are
+// shown together in one table instead of being split into separate sides.
+
+// Build a nation cell (with CTE marker + optional puppetmaster line) used for
+// both the buyer and seller columns of the card tables.
+function buildNationCell(rawName, context) {
+  const settings = useSettings();
+  const name = rawName || "N/A";
+  let cte = "";
+  if (settings.showCTE) {
+    cte = isNationCurrent(name) ? "" : `<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>`;
+  }
+  const nationDisplay = cte + formatNationName(name);
+  const nationLink = `<a href="${getNationLink(name, context)}"
+      target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name="${name}">${nationDisplay}</a>`;
+
+  let puppetMasterText = "";
+  let puppetMasterName = "";
+  if (settings.showPuppetmasters) {
+    const puppetMaster = findPuppetmaster(name);
+    if (puppetMaster.master !== rawName) {
+      puppetMasterName = puppetMaster.master;
+      let pmCte = "";
+      if (settings.showCTE) {
+        pmCte = isNationCurrent(puppetMaster.master) ? "" : `<span class="select-none text-red-400 dark:text-red-400 opacity-60">&#xe000;&#x2009;</span>`;
+      }
+      puppetMasterText = `<span class="text-gray-500 text-[13px]"><a href="${getNationLink(puppetMaster.master, context)}"
+      target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name="${puppetMaster.master}">${pmCte}${formatNationName(puppetMaster.master)}</a></span>`;
+    }
+  }
+
+  return {
+    value: `${nationLink}${puppetMasterText ? `<br>${puppetMasterText}` : ""}`,
+    copy: `${name}${puppetMasterName ? `\n${puppetMasterName}` : ""}`,
+  };
+}
+
+export function makeCardPairColumns(includePrice, includeAvg = false) {
+  const columns = [
+    { label: "Buyer", alignment: "left", styles: ["min-w-[6ch]", "max-w-[12ch]"], weight: 30 },
+    { label: "Seller", alignment: "left", styles: ["min-w-[6ch]", "max-w-[12ch]"], weight: 30 },
+  ];
+  if (includePrice) {
+    columns.push({ label: "Price", alignment: "right", styles: ["min-w-[6ch]"], weight: 18, nowrap: true });
+  }
+  if (includeAvg) {
+    columns.push({ label: "Avg", alignment: "right", styles: ["min-w-[4ch]"], weight: 18, nowrap: true });
+  }
+  columns.push({ label: "Date", alignment: "right", styles: ["min-w-[5ch]"], weight: includePrice ? 22 : 40, nowrap: true });
+  return columns;
+}
+
+function formatPlainPrice(price) {
+  if (typeof price !== "number" || !Number.isFinite(price)) return "";
+  if (price === 0) return "0";
+  if (price >= 1000) return price.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return price.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
+}
+
+// Round a rolling-average price to a tier-dependent step so it stays compact.
+function roundAvg(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const abs = Math.abs(value);
+  let step;
+  if (abs >= 50) step = 1;
+  else if (abs >= 10) step = 0.5;
+  else if (abs >= 1) step = 0.1;
+  else if (abs >= 0.5) step = 0.05;
+  else step = 0.01;
+  return Math.round(value / step) * step;
+}
+
+function formatAvgPrice(value) {
+  const rounded = roundAvg(value);
+  if (rounded == null) return "";
+  // Strip trailing zeros for a compact display (e.g. 350.0 -> 350, 0.50 -> 0.5).
+  return String(Number(rounded.toFixed(2)));
+}
+
+export function makeCardPairRows(records, filterCondition, includePrice, context, includeAvg = false, avgSeries = null) {
+  return records.filter(filterCondition).map((r) => {
+    const row = [buildNationCell(r.buyer, context), buildNationCell(r.seller, context)];
+    if (includePrice) {
+      row.push({ value: formatPlainPrice(r.price), class: "tabular-nums", copy: String(r.price) });
+    }
+    if (includeAvg) {
+      const avg = includePrice ? findRollingAverageAt(avgSeries, r.timestamp) : null;
+      row.push({
+        value: avg != null ? formatAvgPrice(avg) : '<span class="text-gray-400 dark:text-gray-600">—</span>',
+        class: "tabular-nums",
+        copy: avg != null ? formatAvgPrice(avg) : "",
+      });
+    }
+    const { formatted, relative } = formatDate(r.timestamp);
+    row.push({
+      value: `<span class="date-formatted block">${formatted}</span><span class="date-relative">${relative}</span>`,
+      class: "date-cell",
+      onClick: toggleDateFormat,
+      copy: formatted.replace(/<wbr\s*\/?>/gi, ""),
+    });
+    return row;
+  });
+}
+
+export function makeCardPaidRows(records, context, avgSeries = null) {
+  return makeCardPairRows(records, (r) => r.price !== 0, true, context, true, avgSeries);
+}
+
+export function makeCardGiftPairRows(records, context, avgSeries = null) {
+  return makeCardPairRows(records, (r) => r.price === 0, false, context, false, avgSeries);
+}
+
+// Resolve a raw nation name to its grouping key based on the chosen section mode.
+function resolveGroupKey(rawName) {
+  if (!rawName) return "";
+  const settings = useSettings();
+  const section = settings.section;
+  if (section === "puppets") {
+    const master = findPuppetmaster(rawName.toLowerCase().replace(/\s+/g, "_")).master;
+    return master || rawName;
+  }
+  if (section === "similar-name") return normalizeName(rawName);
+  return rawName;
+}
+
+/**
+ * Correlate card transfers between players at a high level.
+ * Each record is directed seller → buyer. Grouping both sides by the same key
+ * (puppetmaster by default) yields a sender × receiver matrix where the
+ * diagonal is intra-group (own-puppet) transfers and off-diagonal cells reveal
+ * who else traded with a group.
+ *
+ * @param {Array<object>} records - raw trade records
+ * @param {"gifts"|"trades"} [mode] - "gifts" correlates price === 0 transfers,
+ *   "trades" correlates paid trades (price !== 0)
+ * @returns {{
+ *   groups: string[],            // sorted display groups (row/col order)
+ *   matrix: number[][],          // matrix[rowSender][colReceiver] = count
+ *   totals: { sent: number[], received: number[], total: number },
+ *   edges: Array<{ from: string, to: string, count: number, external: boolean }>
+ * }}
+ */
+export function buildGiftFlow(records, mode = "gifts") {
+  const list = Array.isArray(records) ? records : [];
+  const groupSet = new Set();
+  const countByEdge = new Map();
+  let total = 0;
+  const wantGift = mode !== "trades";
+
+  for (const r of list) {
+    if (!r || (wantGift ? r.price !== 0 : r.price === 0)) continue;
+    const from = resolveGroupKey(r.seller);
+    const to = resolveGroupKey(r.buyer);
+    if (!from || !to) continue;
+    groupSet.add(from);
+    groupSet.add(to);
+    const key = `${from}\u0000${to}`;
+    countByEdge.set(key, (countByEdge.get(key) || 0) + 1);
+    total++;
+  }
+
+  const groups = Array.from(groupSet).sort((a, b) => a.localeCompare(b));
+  const index = new Map(groups.map((g, i) => [g, i]));
+  const matrix = groups.map(() => new Array(groups.length).fill(0));
+  const sent = new Array(groups.length).fill(0);
+  const received = new Array(groups.length).fill(0);
+  const edges = [];
+  let intraTotal = 0;
+
+  for (const [key, count] of countByEdge) {
+    const [from, to] = key.split("\u0000");
+    const i = index.get(from);
+    const j = index.get(to);
+    matrix[i][j] += count;
+    sent[i] += count;
+    received[j] += count;
+    if (from === to) intraTotal += count;
+    edges.push({ from, to, count, external: from !== to });
+  }
+
+  edges.sort((a, b) => b.count - a.count);
+  return { groups, matrix, totals: { sent, received, total }, edges, intraTotal };
 }
 
 /**
