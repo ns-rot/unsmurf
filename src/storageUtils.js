@@ -12,7 +12,13 @@ export function createVersionedStorage(key, { defaults, migrations, currentVersi
           }
           state.version = currentVersion;
         }
-        if (repair) state = repair(state);
+        if (repair) {
+          state = repair(state);
+          // Repair functions rebuild state from schema keys and typically
+          // drop `version`; re-stamp it so the saved state actually carries
+          // the current version and migrations run only once.
+          if (state && typeof state === "object") state.version = currentVersion;
+        }
         return state;
       }
     } catch (e) {}

@@ -39,6 +39,8 @@ import {
   pickRandomSeason,
   RANDOM_SEASON_WEIGHTS,
   buildRollingAverage,
+  interpolateRollingAverageAt,
+  roundAvg,
 } from "../src/tradePlotUtils.js";
 
 function makeTrade(overrides = {}) {
@@ -148,6 +150,42 @@ test("pickRandomSeason weights Season 4 at 90% and Seasons 1-3 evenly", () => {
   assert.equal(pickRandomSeason(0.999999), 3);
   // Rolls at/after the total weight fall through to the last season.
   assert.equal(pickRandomSeason(1), 3);
+});
+
+test("interpolateRollingAverageAt is defined everywhere, including tradeless stretches", () => {
+  const series = [
+    { timeCenter: 100, avgPrice: 1 }, // junk-value segment
+    { timeCenter: 200, avgPrice: 1 },
+    { timeCenter: 300, avgPrice: 100 }, // first calculable average
+    { timeCenter: 400, avgPrice: 100 },
+  ];
+  // Before the first point and after the last (carried to present), it clamps.
+  assert.equal(interpolateRollingAverageAt(series, 0), 1);
+  assert.equal(interpolateRollingAverageAt(series, 9999), 100);
+  assert.equal(interpolateRollingAverageAt(series, 150), 1);
+  assert.equal(interpolateRollingAverageAt(series, 300), 100);
+  // Between points: log-scale interpolation by default, linear on request.
+  assert.ok(Math.abs(interpolateRollingAverageAt(series, 250) - 10) < 1e-9);
+  assert.ok(Math.abs(interpolateRollingAverageAt(series, 250, "linear") - 50.5) < 1e-9);
+  assert.equal(interpolateRollingAverageAt([], 250), null);
+  assert.equal(interpolateRollingAverageAt(series, NaN), null);
+});
+
+test("roundAvg rounds averages to tier-dependent steps", () => {
+  const close = (a, b) => Math.abs(a - b) < 1e-9;
+  assert.ok(close(roundAvg(62.6), 63)); // >= 50: nearest 1
+  assert.ok(close(roundAvg(49.6), 49.5)); // >= 10: nearest 0.5
+  assert.ok(close(roundAvg(12.34), 12.5));
+  assert.ok(close(roundAvg(1.24), 1.2)); // >= 1: nearest 0.1
+  assert.ok(close(roundAvg(0.53), 0.55)); // >= 0.5: nearest 0.05
+  assert.ok(close(roundAvg(0.126), 0.13)); // < 0.5: nearest 0.01
+  assert.ok(close(roundAvg(-62.6), -63));
+  assert.equal(roundAvg(0), 0);
+  // Junk values are already on their tier steps.
+  for (const jv of [0.01, 0.05, 0.1, 0.2, 0.5, 1]) assert.ok(close(roundAvg(jv), jv));
+  assert.equal(roundAvg(NaN), null);
+  assert.equal(roundAvg(Infinity), null);
+  assert.equal(roundAvg("62.6"), null);
 });
 
 test("buildRollingAverage carries the last value forward to extendToTs", () => {

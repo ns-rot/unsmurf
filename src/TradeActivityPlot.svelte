@@ -33,6 +33,9 @@
   // Season of the card being viewed (card page only); when set, subsequent
   // season releases are marked on the plots. Null on the nation page.
   export let cardSeason = null;
+  // Settings key holding this graph's default scale ("plotScaleNation" on
+  // the nation page, "plotScaleCard" on the card page).
+  export let scaleSettingKey = "plotScaleNation";
 
   const SIZE_KEY_COUNTS = [1, 10, 100];
 
@@ -109,8 +112,8 @@
   $: showInbound = prepared.hasAnyInbound;
   $: hasAnyRecords = showOutbound || showInbound;
 
-  $: if ($settingsStore?.plotScale !== lastDefaultPlotScale) {
-    lastDefaultPlotScale = $settingsStore?.plotScale;
+  $: if ($settingsStore?.[scaleSettingKey] !== lastDefaultPlotScale) {
+    lastDefaultPlotScale = $settingsStore?.[scaleSettingKey];
     scaleMode = lastDefaultPlotScale === "linear" ? "linear" : "log";
   }
   $: xMin = timeWindow ? timeWindow[0] : prepared.minTs;

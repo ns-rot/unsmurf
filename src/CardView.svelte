@@ -633,6 +633,7 @@
           showBackgroundSeries={false}
           avgPriceMode={true}
           cardSeason={activeSeason}
+          scaleSettingKey="plotScaleCard"
           {rollingAverage}
         />
 

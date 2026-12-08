@@ -18,6 +18,8 @@
     findHoveredBucket,
     mapMetricToY,
     findSeriesPointAtTs,
+    interpolateRollingAverageAt,
+    roundAvg,
   } from "./tradePlotUtils.js";
 
   export let title = "";
@@ -65,9 +67,11 @@
   let pinnedBucket = null;
   let hoveredSeriesPoint = null;
   let hoveredCursorX = 0;
+  let hoveredCursorY = 0;
   let tooltipWidth = 260;
   let tooltipHeight = 160;
   let seriesTooltipWidth = 196;
+  let seriesTooltipHeight = 76;
 
   let isDragging = false;
   let brushActive = false;
@@ -186,6 +190,15 @@
     // the edge so a marker exactly on the boundary still draws.
     .filter((m) => Number.isFinite(m.x) && m.x >= plotLeft - 1 && m.x <= plotRight + 1)
     .map((m) => ({ ...m, x: Math.min(plotRight, Math.max(plotLeft, m.x)) }));
+
+  $: hasRollingAverage = !!(rollingAverage && rollingAverage.length > 0);
+  // The rolling average is defined at every hovered timestamp in the paid
+  // area (junk value before it becomes calculable, carried to present),
+  // not just where trades happen to fall.
+  $: hoveredRollingAvg =
+    hasRollingAverage && hoveredSeriesPoint
+      ? interpolateRollingAverageAt(rollingAverage, displayXScale.fromX(hoveredCursorX), scaleMode)
+      : null;
 
   $: activeBucket = hoveredBucket || pinnedBucket;
   $: activePeriodPoint = activeBucket?.kind === "paid"
@@ -600,10 +613,16 @@
       hoveredBucket = null;
       const ts = xScale.fromX(x);
       const inPaidArea = showPaidArea && y >= paidTop && y <= paidBottom;
-      hoveredSeriesPoint = inPaidArea && (showVolume || showValue)
-        ? findSeriesPointAtTs(paidSeries, ts)
-        : null;
+      const wantSeriesPoint = inPaidArea && (hasRollingAverage || showVolume || showValue);
+      let point = wantSeriesPoint ? findSeriesPointAtTs(paidSeries, ts) : null;
+      if (!point && wantSeriesPoint && hasRollingAverage) {
+        // Outside the aggregated series buckets (e.g. axis padding before
+        // the first bucket): still show the rolling average there.
+        point = { timeStart: ts, timeEnd: ts, volume: 0, value: 0, period: "1d" };
+      }
+      hoveredSeriesPoint = point;
       hoveredCursorX = x;
+      hoveredCursorY = y;
     }
   }
 
@@ -903,6 +922,13 @@
     return price.toFixed(2).replace(/\.00$/, "");
   }
 
+  // Average prices display tier-rounded (see roundAvg); actual prices and
+  // totals keep the plain 2-decimal tooltip format above.
+  function formatAvgTooltipPrice(price) {
+    const rounded = roundAvg(price);
+    return formatTooltipPrice(rounded == null ? price : rounded);
+  }
+
   function getPartnerRole(kind, panelSide) {
     if (panelSide === "outbound") {
       if (kind === "paid") return { singular: "Buyer", plural: "Buyers" };
@@ -950,10 +976,17 @@
     return `left: ${Math.round(left)}px; top: ${Math.round(top)}px;`;
   }
 
-  function getSeriesTooltipPosition(cx, width, measuredW) {
+  function getSeriesTooltipPosition(cx, cy, width, height, measuredW, measuredH) {
     const boxW = measuredW > 0 ? measuredW : 196;
-    const left = Math.max(8, Math.min(Math.max(8, width - boxW - 8), cx - boxW / 2));
-    return `left: ${Math.round(left)}px; top: 8px;`;
+    const boxH = measuredH > 0 ? measuredH : 76;
+    // Sit beside the cursor (on whichever side has room) rather than
+    // centred on it, so the popup never covers the point being inspected.
+    const preferLeft = cx > width * 0.55;
+    let left = preferLeft ? cx - boxW - 12 : cx + 12;
+    left = Math.max(8, Math.min(Math.max(8, width - boxW - 8), left));
+    let top = cy - boxH / 2;
+    top = Math.max(6, Math.min(Math.max(6, height - boxH - 6), top));
+    return `left: ${Math.round(left)}px; top: ${Math.round(top)}px;`;
   }
 
   onDestroy(() => {
@@ -1308,7 +1341,7 @@
                   <span class="text-[11px] text-gray-500 dark:text-gray-400 shrink-0">{avgPriceMode ? "Avg price" : "Total"}</span>
                   <span class="font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">
                     {avgPriceMode
-                      ? `${formatTooltipPrice(activeBucket.sumPrice / activeBucket.count)} bank`
+                      ? `${formatAvgTooltipPrice(activeBucket.sumPrice / activeBucket.count)} bank`
                       : `${formatTooltipPrice(activeBucket.sumPrice)} bank`}
                   </span>
                 </div>
@@ -1399,18 +1432,19 @@
               <span class="text-gray-600 dark:text-gray-300 font-medium truncate">
                 {activePeriodPoint.volume.toLocaleString()} trades{activePeriodPoint.value > 0
                   ? ` · ${avgPriceMode
-                    ? `${formatTooltipPrice(activePeriodPoint.value / activePeriodPoint.volume)} avg`
+                    ? `${formatAvgTooltipPrice(activePeriodPoint.value / activePeriodPoint.volume)} avg`
                     : `${formatTooltipPrice(activePeriodPoint.value)} bank`}`
                   : ""}
               </span>
             </div>
           {/if}
         </div>
-      {:else if hoveredSeriesPoint && (hoveredSeriesPoint.volume > 0 || hoveredSeriesPoint.value > 0) && containerWidth > 0}
+      {:else if hoveredSeriesPoint && (hasRollingAverage || hoveredSeriesPoint.volume > 0 || hoveredSeriesPoint.value > 0) && containerWidth > 0}
         <div
           bind:offsetWidth={seriesTooltipWidth}
+          bind:offsetHeight={seriesTooltipHeight}
           class="trade-plot-tooltip absolute z-20 pointer-events-none min-w-[180px] rounded-[10px] overflow-hidden border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-xl text-xs text-gray-800 dark:text-gray-100"
-          style={getSeriesTooltipPosition(hoveredCursorX, containerWidth, seriesTooltipWidth)}
+          style={getSeriesTooltipPosition(hoveredCursorX, hoveredCursorY, containerWidth, chartHeight, seriesTooltipWidth, seriesTooltipHeight)}
         >
           <div class="px-2.5 py-1.5 bg-gray-50 dark:bg-gray-900/60 midnight:!bg-[#0f1115] border-b border-gray-200/80 dark:border-gray-700/80 midnight:!border-gray-800 text-[11px] font-medium text-gray-700 dark:text-gray-200 truncate">
             {formatBucketPeriod(hoveredSeriesPoint)}
@@ -1422,12 +1456,19 @@
                 {hoveredSeriesPoint.volume.toLocaleString()}
               </span>
             </div>
-            {#if hoveredSeriesPoint.value > 0}
+            {#if hoveredRollingAvg != null}
+              <div class="flex items-baseline justify-between gap-3">
+                <span class="text-gray-500 dark:text-gray-400 shrink-0">Avg price</span>
+                <span class="font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">
+                  {`${formatAvgTooltipPrice(hoveredRollingAvg)} bank`}
+                </span>
+              </div>
+            {:else if hoveredSeriesPoint.value > 0}
               <div class="flex items-baseline justify-between gap-3">
                 <span class="text-gray-500 dark:text-gray-400 shrink-0">{avgPriceMode ? "Avg price" : "Value"}</span>
                 <span class="font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">
                   {avgPriceMode
-                    ? `${formatTooltipPrice(hoveredSeriesPoint.value / hoveredSeriesPoint.volume)} bank`
+                    ? `${formatAvgTooltipPrice(hoveredSeriesPoint.value / hoveredSeriesPoint.volume)} bank`
                     : `${formatTooltipPrice(hoveredSeriesPoint.value)} bank`}
                 </span>
               </div>

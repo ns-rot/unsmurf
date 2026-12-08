@@ -10,7 +10,7 @@ import {
 } from "./settingsUtils";
 import { useSettings } from "./settingsStore";
 import { createVersionedStorage } from "./storageUtils";
-import { findRollingAverageAt, pickRandomSeason } from "./tradePlotUtils.js";
+import { findRollingAverageAt, pickRandomSeason, roundAvg } from "./tradePlotUtils.js";
 import {
   findPuppetmaster,
   isNationCurrent,
@@ -594,6 +594,13 @@ export function makeCardPairColumns(includePrice, includeAvg = false, compact = 
   return columns;
 }
 
+// Plain-text form of a tier-rounded average for copy text (e.g. 350.0 -> "350").
+function formatAvgPrice(value) {
+  const rounded = roundAvg(value);
+  if (rounded == null) return "";
+  return String(Number(rounded.toFixed(2)));
+}
+
 export function makeCardPairRows(records, filterCondition, includePrice, context, includeAvg = false, avgSeries = null, compact = false) {
   return records.filter(filterCondition).map((r) => {
     const row = [buildNationCell(r.buyer, context), buildNationCell(r.seller, context)];
@@ -603,12 +610,12 @@ export function makeCardPairRows(records, filterCondition, includePrice, context
     if (includePrice) {
       if (stackPriceAvg) {
         const avgValue = avg != null
-          ? formatPrice(avg)
+          ? formatPrice(roundAvg(avg))
           : '<span class="text-gray-400 dark:text-gray-600">—</span>';
         row.push({
           value: `${formatPrice(r.price)}<br><span class="text-gray-500 dark:text-gray-400">${avgValue}</span>`,
           class: "tabular-nums",
-          copy: avg != null ? `${r.price} ${avg}` : String(r.price),
+          copy: avg != null ? `${r.price} ${formatAvgPrice(avg)}` : String(r.price),
         });
       } else {
         row.push({ value: formatPrice(r.price), class: "tabular-nums", copy: String(r.price) });
@@ -616,9 +623,9 @@ export function makeCardPairRows(records, filterCondition, includePrice, context
     }
     if (includeAvg && !stackPriceAvg) {
       row.push({
-        value: avg != null ? formatPrice(avg) : '<span class="text-gray-400 dark:text-gray-600">—</span>',
+        value: avg != null ? formatPrice(roundAvg(avg)) : '<span class="text-gray-400 dark:text-gray-600">—</span>',
         class: "tabular-nums",
-        copy: avg != null ? String(avg) : "",
+        copy: avg != null ? formatAvgPrice(avg) : "",
       });
     }
     const { formatted, relative } = formatDate(r.timestamp);

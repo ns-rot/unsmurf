@@ -1697,6 +1697,25 @@ export function buildRollingAverage(records, windowTrades = 20, maxPoints = 240,
 }
 
 /**
+ * Round an average price to a tier-dependent step so displayed averages
+ * stay compact: whole units at/above 50, then 0.5 / 0.1 / 0.05 / 0.01
+ * steps for smaller magnitudes.
+ * @param {number} value
+ * @returns {number|null}
+ */
+export function roundAvg(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const abs = Math.abs(value);
+  let step;
+  if (abs >= 50) step = 1;
+  else if (abs >= 10) step = 0.5;
+  else if (abs >= 1) step = 0.1;
+  else if (abs >= 0.5) step = 0.05;
+  else step = 0.01;
+  return Math.round(value / step) * step;
+}
+
+/**
  * Look up the rolling-average value nearest to a given timestamp.
  * @param {Array<{ timeCenter: number, avgPrice: number }>} series
  * @param {number} ts
@@ -1717,6 +1736,43 @@ export function findRollingAverageAt(series, ts) {
     if (Math.abs(prev.timeCenter - ts) <= Math.abs(best.timeCenter - ts)) best = prev;
   }
   return best && Number.isFinite(best.avgPrice) ? best.avgPrice : null;
+}
+
+/**
+ * Rolling-average value at `ts`, interpolated between surrounding points
+ * (clamped to the end values outside the series). Interpolation is in
+ * log-price space for log scales (matching the drawn line on such axes)
+ * and linear otherwise. Unlike trade-based lookups this is defined for
+ * every timestamp the series spans, including stretches with no trades.
+ * @param {Array<{ timeCenter: number, avgPrice: number }>} series
+ * @param {number} ts
+ * @param {string} [scaleMode]
+ * @returns {number|null}
+ */
+export function interpolateRollingAverageAt(series, ts, scaleMode = "log") {
+  if (!Array.isArray(series) || series.length === 0 || !Number.isFinite(ts)) return null;
+  const first = series[0];
+  const last = series[series.length - 1];
+  if (ts <= first.timeCenter) return Number.isFinite(first.avgPrice) ? first.avgPrice : null;
+  if (ts >= last.timeCenter) return Number.isFinite(last.avgPrice) ? last.avgPrice : null;
+  let lo = 0;
+  let hi = series.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (series[mid].timeCenter <= ts) lo = mid + 1;
+    else hi = mid;
+  }
+  const b = series[lo];
+  const a = series[lo - 1];
+  if (!a || !Number.isFinite(a.avgPrice) || !Number.isFinite(b.avgPrice)) return null;
+  if (b.timeCenter === a.timeCenter) return b.avgPrice;
+  const t = (ts - a.timeCenter) / (b.timeCenter - a.timeCenter);
+  if (scaleMode === "linear" || a.avgPrice <= 0 || b.avgPrice <= 0) {
+    return a.avgPrice + (b.avgPrice - a.avgPrice) * t;
+  }
+  const la = Math.log10(a.avgPrice);
+  const lb = Math.log10(b.avgPrice);
+  return Math.pow(10, la + (lb - la) * t);
 }
 
 /**

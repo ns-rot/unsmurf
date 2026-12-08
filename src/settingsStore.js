@@ -2,15 +2,16 @@ import { get, writable } from 'svelte/store';
 import { createVersionedStorage } from './storageUtils';
 
 const SETTINGS_KEY = "unsmurfSettings";
-const SETTINGS_VERSION = 1;
+const SETTINGS_VERSION = 2;
 
-// Settings schema v1
+// Settings schema v2
 const settingsSchema = {
   section:            { type: "enum", values: ["puppets", "similar-name", "none"], default: "puppets" },
   showPuppetmasters:  { type: "boolean", default: true },
   showCTE:            { type: "boolean", default: true },
   dateFormat:         { type: "enum", values: ["absolute", "relative"], default: "absolute" },
-  plotScale:          { type: "enum", values: ["log", "linear"], default: "log" },
+  plotScaleNation:    { type: "enum", values: ["log", "linear"], default: "log" },
+  plotScaleCard:      { type: "enum", values: ["log", "linear"], default: "linear" },
   redEpics:           { type: "boolean", default: true },
   rainbowLegs:        { type: "boolean", default: true },
   linkTypeTallySent:      { type: "enum", values: ["nation", "trades", "buys", "sells", "unsmurf", "boneyard", "custom"], default: "unsmurf" },
@@ -50,6 +51,20 @@ const settingsMigrations = {
       delete s.showRelativeDate;
     }
     s.version = 1;
+    return s;
+  },
+  2: (s) => {
+    if (s.plotScaleNation !== "log" && s.plotScaleNation !== "linear") {
+      s.plotScaleNation = "log";
+    }
+    if (s.plotScaleCard !== "log" && s.plotScaleCard !== "linear") {
+      s.plotScaleCard = "linear";
+    }
+    delete s.plotScale;
+    if (s.cardLinkTarget !== "lookup" && s.cardLinkTarget !== "nationstates") {
+      s.cardLinkTarget = "lookup";
+    }
+    s.version = 2;
     return s;
   },
 };
@@ -94,5 +109,5 @@ export function useSettings() {
 }
 
 export function resetSettings() {
-  settingsStore.set({ ...defaultSettings, dataFetched: false });
+  settingsStore.set({ ...defaultSettings, version: SETTINGS_VERSION, dataFetched: false });
 }

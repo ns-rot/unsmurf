@@ -232,29 +232,6 @@
             <p
               class="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 ml-1"
             >
-              Default graph scale
-            </p>
-            <div
-              class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-full"
-            >
-              {#each ["log", "linear"] as option}
-                <button
-                  on:click={() =>
-                    settingsStore.update((s) => ({ ...s, plotScale: option }))}
-                  class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all {$settingsStore.plotScale ===
-                  option
-                    ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
-                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}"
-                >
-                  {option === "log" ? "Logarithmic" : "Linear"}
-                </button>
-              {/each}
-            </div>
-          </div>
-          <div class="flex flex-col gap-1.5">
-            <p
-              class="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 ml-1"
-            >
               Name sorting
             </p>
             <div
@@ -315,6 +292,43 @@
               >Show puppet identification source</span
             >
           </label>
+        </div>
+      </div>
+
+      <!-- Section: Graphs -->
+      <div class="mb-10 break-inside-avoid">
+        <h3
+          class="text-base font-bold text-gray-800 dark:text-gray-200 mb-4 ml-1 flex items-center gap-2"
+        >
+          <span class="w-1.5 h-6 bg-gray-400 dark:bg-gray-500 rounded-full"></span>
+          Graphs
+        </h3>
+        <div class="space-y-3 bg-gray-50 dark:bg-gray-700/30 p-4 rounded-xl">
+          {#each [["plotScaleNation", "Nation graph scale"], ["plotScaleCard", "Card graph scale"]] as [scaleKey, scaleLabel]}
+            <div class="flex flex-col gap-1.5">
+              <p
+                class="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 ml-1"
+              >
+                {scaleLabel}
+              </p>
+              <div
+                class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-full"
+              >
+                {#each ["log", "linear"] as option}
+                  <button
+                    on:click={() =>
+                      settingsStore.update((s) => ({ ...s, [scaleKey]: option }))}
+                    class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all {$settingsStore[scaleKey] ===
+                    option
+                      ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
+                      : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}"
+                  >
+                    {option === "log" ? "Logarithmic" : "Linear"}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/each}
         </div>
       </div>
 
