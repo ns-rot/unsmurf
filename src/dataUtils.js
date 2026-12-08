@@ -579,15 +579,15 @@ export function makeCardPairColumns(includePrice, includeAvg = false, compact = 
     { label: "Seller", alignment: "left", styles: ["min-w-[6ch]", "max-w-[12ch]"], weight: 30 },
   ];
   if (includePrice && includeAvg && compact) {
-    // Narrow tables cannot fit Price, Avg and Date side by side. Stack the
-    // average under the price so both stay visible without horizontal scroll.
-    columns.push({ label: "Price / Avg", alignment: "right", styles: ["min-w-[5ch]"], weight: 36 });
+    // Narrow tables cannot fit Price, MV and Date side by side. Stack the
+    // MV under the price so both stay visible without horizontal scroll.
+    columns.push({ label: "Price / MV", alignment: "right", styles: ["min-w-[5ch]"], weight: 36 });
   } else {
     if (includePrice) {
       columns.push({ label: "Price", alignment: "right", styles: ["min-w-[6ch]"], weight: 18, nowrap: true });
     }
     if (includeAvg) {
-      columns.push({ label: "Avg", alignment: "right", styles: ["min-w-[4ch]"], weight: 18, nowrap: true });
+      columns.push({ label: "MV", alignment: "right", styles: ["min-w-[4ch]"], weight: 18, nowrap: true });
     }
   }
   columns.push({ label: "Date", alignment: "right", styles: ["min-w-[5ch]"], weight: includePrice ? 22 : 40, nowrap: true });

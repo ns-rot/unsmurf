@@ -40,6 +40,9 @@ import {
   RANDOM_SEASON_WEIGHTS,
   buildRollingAverage,
   interpolateRollingAverageAt,
+  findRollingAverageAt,
+  getRollingAverageBounds,
+  roundMarketValue,
   roundAvg,
 } from "../src/tradePlotUtils.js";
 
@@ -152,7 +155,7 @@ test("pickRandomSeason weights Season 4 at 90% and Seasons 1-3 evenly", () => {
   assert.equal(pickRandomSeason(1), 3);
 });
 
-test("interpolateRollingAverageAt is defined everywhere, including tradeless stretches", () => {
+test("interpolateRollingAverageAt/findRollingAverageAt are step lookups (NS revalues only at trades)", () => {
   const series = [
     { timeCenter: 100, avgPrice: 1 }, // junk-value segment
     { timeCenter: 200, avgPrice: 1 },
@@ -164,11 +167,48 @@ test("interpolateRollingAverageAt is defined everywhere, including tradeless str
   assert.equal(interpolateRollingAverageAt(series, 9999), 100);
   assert.equal(interpolateRollingAverageAt(series, 150), 1);
   assert.equal(interpolateRollingAverageAt(series, 300), 100);
-  // Between points: log-scale interpolation by default, linear on request.
-  assert.ok(Math.abs(interpolateRollingAverageAt(series, 250) - 10) < 1e-9);
-  assert.ok(Math.abs(interpolateRollingAverageAt(series, 250, "linear") - 50.5) < 1e-9);
+  // Between points the value holds flat until the next trade point: no
+  // interpolation on either scale, and no anticipating the jump at 300.
+  assert.equal(interpolateRollingAverageAt(series, 250), 1);
+  assert.equal(interpolateRollingAverageAt(series, 250, "linear"), 1);
+  assert.equal(interpolateRollingAverageAt(series, 299), 1);
+  assert.equal(findRollingAverageAt(series, 250), 1);
+  assert.equal(findRollingAverageAt(series, 300), 100);
   assert.equal(interpolateRollingAverageAt([], 250), null);
   assert.equal(interpolateRollingAverageAt(series, NaN), null);
+  assert.equal(findRollingAverageAt([], 250), null);
+});
+
+test("getRollingAverageBounds fits MV inside the visible window, including its starting value", () => {
+  const series = [
+    { timeCenter: 100, avgPrice: 1 },
+    { timeCenter: 200, avgPrice: 36 },
+    { timeCenter: 300, avgPrice: 11 },
+    { timeCenter: 400, avgPrice: 500 },
+  ];
+  // Full window: everything counts.
+  assert.deepEqual(getRollingAverageBounds(series), { min: 1, max: 500 });
+  assert.deepEqual(getRollingAverageBounds(series, null, null), { min: 1, max: 500 });
+  // Window 150-350: starting value (1, last point before 150) plus
+  // in-window points 36 and 11; the t=400 spike is outside.
+  assert.deepEqual(getRollingAverageBounds(series, 150, 350), { min: 1, max: 36 });
+  // Window starting after the spike: start value is 11, spike at 400 excluded.
+  assert.deepEqual(getRollingAverageBounds(series, 350, 450), { min: 11, max: 500 });
+  assert.deepEqual(getRollingAverageBounds(series, 350, 399), { min: 11, max: 11 });
+  // Before the first point: first in-window point applies.
+  assert.deepEqual(getRollingAverageBounds(series, 0, 150), { min: 1, max: 1 });
+  assert.deepEqual(getRollingAverageBounds([], 0, 150), { min: null, max: null });
+  assert.deepEqual(getRollingAverageBounds([{ timeCenter: 1, avgPrice: NaN }]), { min: null, max: null });
+});
+
+test("roundMarketValue applies NS nice-number rounding", () => {
+  assert.equal(roundMarketValue(351.25), 351);
+  assert.equal(roundMarketValue(422.5), 423);
+  assert.equal(roundMarketValue(73.75), 74);
+  assert.equal(roundMarketValue(0.33), 0.35);
+  assert.equal(roundMarketValue(0.115), 0.1);
+  assert.equal(roundMarketValue(1.15), 1.15);
+  assert.equal(roundMarketValue(NaN), null);
 });
 
 test("roundAvg rounds averages to tier-dependent steps", () => {
@@ -215,43 +255,43 @@ test("buildRollingAverage carries the last value forward to extendToTs", () => {
   assert.deepEqual(buildRollingAverage([{ timestamp: 5000, price: 0 }], 20, 240, 9000), []);
 });
 
-test("buildRollingAverage graphs at the rarity junk value until the average is calculable", () => {
+test("buildRollingAverage mirrors NS MV: junk until 12 unique pairs (window 24), then median step series", () => {
   const junk = { c: 0.01, u: 0.05, r: 0.1, ur: 0.2, e: 0.5, l: 1 };
   const trades = (n, price, category, startTs = 100000) =>
-    Array.from({ length: n }, (_, i) => ({ timestamp: startTs + i * 1000, price, category }));
+    Array.from({ length: n }, (_, i) => ({
+      timestamp: startTs + i * 1000,
+      price,
+      category,
+      buyer: `b${i}`,
+      seller: `s${i}`,
+    }));
 
-  // 30 trades at price 100, window 20: samples before the centred window has
-  // a full complement of real trades (the first 10) sit flat at the junk
-  // value; from the 11th sample on the real average is calculable.
+  // 30 unique-pair trades at price 100, window 24: flat at junk until the
+  // 12th unique pair makes MV calculable, then flat at 100 (step points are
+  // emitted only where the value changes).
   for (const [category, junkPrice] of Object.entries(junk)) {
-    const out = buildRollingAverage(trades(30, 100, category), 20);
-    assert.equal(out.length, 30);
-    for (let i = 0; i < 10; i++) assert.equal(out[i].avgPrice, junkPrice, `${category} sample ${i}`);
-    assert.equal(out[0].count, 20);
-    assert.equal(out[10].avgPrice, 100);
-    assert.equal(out[29].avgPrice, 100); // end window shifts back onto real trades, no junk
+    const out = buildRollingAverage(trades(30, 100, category), 24);
+    assert.deepEqual(
+      out.map((p) => ({ t: p.timeCenter, v: p.avgPrice, c: p.count })),
+      [
+        { t: 100000, v: junkPrice, c: 1 },
+        { t: 111000, v: 100, c: 12 },
+      ],
+      category
+    );
   }
 
-  // Junk value follows the sampled trade's own rarity.
-  const mixed = trades(30, 100, "c");
-  mixed[0] = { ...mixed[0], category: "l" };
-  const mixedOut = buildRollingAverage(mixed, 20);
-  assert.equal(mixedOut[0].avgPrice, 1);
-  assert.equal(mixedOut[1].avgPrice, 0.01);
-
-  // Fewer trades than the window: never calculable, so the graph sits at the
-  // junk value throughout.
-  const few = buildRollingAverage(trades(4, 100, "l"), 20);
-  assert.equal(few.length, 4);
-  for (const p of few) assert.equal(p.avgPrice, 1);
+  // Fewer than 12 unique pairs: never calculable, one junk point throughout.
+  const few = buildRollingAverage(trades(4, 100, "l"), 24);
+  assert.equal(few.length, 1);
+  assert.equal(few[0].avgPrice, 1);
 
   // Missing/unknown category graphs at the common junk price.
-  assert.equal(buildRollingAverage(trades(30, 100, undefined), 20)[0].avgPrice, 0.01);
+  assert.equal(buildRollingAverage(trades(30, 100, undefined), 24)[0].avgPrice, 0.01);
 
   // Season launch before the first trade: a junk-value point is prepended
   // there so the flat segment starts at launch.
-  const withLaunch = buildRollingAverage(trades(30, 100, "l"), 20, 240, null, 50000);
-  assert.equal(withLaunch.length, 31);
+  const withLaunch = buildRollingAverage(trades(30, 100, "l"), 24, 240, null, 50000);
   assert.deepEqual(
     { t: withLaunch[0].timeCenter, v: withLaunch[0].avgPrice },
     { t: 50000, v: 1 }
@@ -259,10 +299,82 @@ test("buildRollingAverage graphs at the rarity junk value until the average is c
   assert.equal(withLaunch[1].timeCenter, 100000);
 
   // No prepend when launch is not before the first trade (or not given), and
-  // none when the average is calculable from the first sample (window of 1).
-  assert.equal(buildRollingAverage(trades(30, 100, "l"), 20, 240, null, 100000).length, 30);
-  assert.equal(buildRollingAverage(trades(30, 100, "l"), 20, 240, null, 200000).length, 30);
-  assert.equal(buildRollingAverage(trades(30, 100, "l"), 1, 240, null, 50000).length, 30);
+  // none when calculable from the first trade (window of 1, threshold 1).
+  assert.equal(buildRollingAverage(trades(30, 100, "l"), 24, 240, null, 100000).length, 2);
+  assert.equal(buildRollingAverage(trades(30, 100, "l"), 24, 240, null, 200000).length, 2);
+  assert.equal(buildRollingAverage(trades(30, 100, "l"), 1, 240, null, 50000).length, 1);
+});
+
+test("buildRollingAverage dedupes by directional pair at its latest price", () => {
+  const t = (i, seller, buyer, price) => ({
+    timestamp: 100000 + i * 1000,
+    price,
+    category: "l",
+    seller,
+    buyer,
+  });
+  // Window 4 (threshold 2). A repeat in the same direction updates that
+  // pair's price without adding a pair; the reverse direction is a new pair.
+  const out = buildRollingAverage(
+    [
+      t(0, "sa", "ba", 100), // 1 unique pair -> junk (l: 1)
+      t(1, "sb", "bb", 100), // 2 pairs -> median 100
+      t(2, "sa", "ba", 200), // repeat pair, price updates -> median(200,100)=150
+      t(3, "ba", "sa", 100), // reverse direction = new pair -> median(100,200,100)=100
+      t(4, "sb", "bb", 100), // repeat, median unchanged -> no new point
+    ],
+    4
+  );
+  assert.deepEqual(
+    out.map((p) => p.avgPrice),
+    [1, 100, 150, 100]
+  );
+  assert.deepEqual(
+    out.map((p) => p.count),
+    [1, 2, 2, 3]
+  );
+});
+
+test("buildRollingAverage uses the median (not mean) over the trailing unique-pair window", () => {
+  const t = (i, price, category = "c") => ({
+    timestamp: 100000 + i * 1000,
+    price,
+    category,
+    seller: `s${i}`,
+    buyer: `b${i}`,
+  });
+  // Window 3 (threshold 2): after the 4th pair the oldest (price 1) is
+  // evicted; median of [2,100,100] is 100 (median of all four would be 51).
+  const evict = buildRollingAverage([t(0, 1), t(1, 2), t(2, 100), t(3, 100)], 3);
+  assert.deepEqual(
+    evict.map((p) => p.avgPrice),
+    [0.01, 1.5, 2, 100]
+  );
+  // Outlier-resistant: median of [10,20,30,1000] is 25, not the mean 265.
+  const outlier = buildRollingAverage([t(0, 10), t(1, 20), t(2, 30), t(3, 1000)], 4);
+  assert.equal(outlier[outlier.length - 1].avgPrice, 25);
+  // NS rounding of the median: (10+21)/2 = 15.5 -> 16.
+  const rounded = buildRollingAverage([t(0, 10), t(1, 21)], 2);
+  assert.equal(rounded[rounded.length - 1].avgPrice, 16);
+});
+
+test("buildRollingAverage ignores gifts and self-trades (they never seed MV)", () => {
+  const base = { category: "l" };
+  const records = [
+    { ...base, timestamp: 90000, price: 0, seller: "sg", buyer: "bg" },
+    { ...base, timestamp: 95000, price: 500, seller: "self", buyer: "self" },
+    ...Array.from({ length: 12 }, (_, i) => ({
+      ...base,
+      timestamp: 100000 + i * 1000,
+      price: 100,
+      seller: `s${i}`,
+      buyer: `b${i}`,
+    })),
+  ];
+  const out = buildRollingAverage(records, 24);
+  assert.equal(out[0].timeCenter, 100000); // first paid, non-self trade
+  assert.equal(out[1].timeCenter, 111000);
+  assert.equal(out[1].avgPrice, 100);
 });
 
 test("NS time range helpers pick default, enforce span enablement, and anchor windows", () => {

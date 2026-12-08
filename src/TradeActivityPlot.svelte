@@ -15,6 +15,7 @@
     niceCeil,
     getSeasonReleaseMarkers,
     getSeasonReleaseTs,
+    getRollingAverageBounds,
   } from "./tradePlotUtils.js";
 
   export let loading = false;
@@ -138,32 +139,31 @@
     resolvePartnerGroup,
   });
 
-  // The rolling average graphs at rarity junk values before it becomes
-  // calculable; those values must be inside the paid Y domain or the flat
-  // junk-value segment falls below the plot and is clipped away.
-  $: rollingMinPaid = (() => {
-    if (!rollingAverage || rollingAverage.length === 0) return null;
-    let m = null;
-    for (let i = 0; i < rollingAverage.length; i++) {
-      const v = rollingAverage[i]?.avgPrice;
-      if (Number.isFinite(v) && (m == null || v < m)) m = v;
-    }
-    return m;
-  })();
+  // MV graphs at rarity junk values before it becomes calculable and can
+  // sit far above every trade price; the MV values inside the visible
+  // window must be inside the paid Y domain or the curve is clipped away
+  // at the plot edges.
+  $: rollingBounds = getRollingAverageBounds(rollingAverage, xMin, xMax);
+  $: rollingMinPaid = rollingBounds.min;
+  $: rollingMaxPaid = rollingBounds.max;
 
   $: sharedLogPaidYConfig = {
     hasPaid: outboundAgg.paidTotal > 0 || inboundAgg.paidTotal > 0,
     minPaid: pickMin(pickMin(outboundAgg.minPaid, inboundAgg.minPaid), rollingMinPaid),
-    maxPaid: pickMax(outboundAgg.maxPaid, inboundAgg.maxPaid),
+    maxPaid: pickMax(pickMax(outboundAgg.maxPaid, inboundAgg.maxPaid), rollingMaxPaid),
     linearCap: null,
   };
 
+  // In linear mode the trade-price cap would flatten MV above it onto the
+  // top edge, so drop the cap whenever MV exceeds it.
   $: outboundPaidYConfig = scaleMode === "linear"
     ? {
         hasPaid: outboundAgg.paidTotal > 0,
         minPaid: pickMin(outboundAgg.minPaid, rollingMinPaid),
-        maxPaid: outboundAgg.maxPaid,
-        linearCap: outboundAgg.linearCap,
+        maxPaid: pickMax(outboundAgg.maxPaid, rollingMaxPaid),
+        linearCap: rollingMaxPaid != null && outboundAgg.linearCap != null && rollingMaxPaid > outboundAgg.linearCap
+          ? null
+          : outboundAgg.linearCap,
       }
     : sharedLogPaidYConfig;
 
@@ -171,8 +171,10 @@
     ? {
         hasPaid: inboundAgg.paidTotal > 0,
         minPaid: pickMin(inboundAgg.minPaid, rollingMinPaid),
-        maxPaid: inboundAgg.maxPaid,
-        linearCap: inboundAgg.linearCap,
+        maxPaid: pickMax(inboundAgg.maxPaid, rollingMaxPaid),
+        linearCap: rollingMaxPaid != null && inboundAgg.linearCap != null && rollingMaxPaid > inboundAgg.linearCap
+          ? null
+          : inboundAgg.linearCap,
       }
     : sharedLogPaidYConfig;
 

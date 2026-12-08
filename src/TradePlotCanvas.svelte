@@ -442,7 +442,13 @@
           ? "#FBBF24"
           : "#B45309";
       ctx.beginPath();
-      traceSmoothPath(ctx, state.average);
+      // Step path: NS revalues MV only at trades, so hold each value flat
+      // until the next trade point, then jump vertically to the new value.
+      ctx.moveTo(state.average[0].x, state.average[0].y);
+      for (let i = 1; i < state.average.length; i++) {
+        ctx.lineTo(state.average[i].x, state.average[i - 1].y);
+        ctx.lineTo(state.average[i].x, state.average[i].y);
+      }
       ctx.lineWidth = 2;
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
@@ -1458,7 +1464,7 @@
             </div>
             {#if hoveredRollingAvg != null}
               <div class="flex items-baseline justify-between gap-3">
-                <span class="text-gray-500 dark:text-gray-400 shrink-0">Avg price</span>
+                <span class="text-gray-500 dark:text-gray-400 shrink-0">MV</span>
                 <span class="font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">
                   {`${formatAvgTooltipPrice(hoveredRollingAvg)} bank`}
                 </span>

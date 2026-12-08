@@ -297,12 +297,11 @@
       )
     : trades;
 
-  // Rolling average of paid selling price over a fixed 20-trade window,
-  // computed over the card's full history (not the zoom-filtered trades) so
-  // the values never depend on the current zoom level; the last value is
-  // carried forward to the present. The higher point cap keeps the line
-  // detailed when zoomed into a small slice of that history.
-  $: rollingAverage = buildRollingAverage(trades, 20, 2000, nowTs, getSeasonReleaseTs(activeSeason));
+  // NationStates market-value history: median of the last 24 directional
+  // buyer/seller pairs (see buildRollingAverage), computed over the card's
+  // full history (not the zoom-filtered trades) so values never depend on
+  // the current zoom level; the last value is carried forward to the present.
+  $: rollingAverage = buildRollingAverage(trades, 24, 2000, nowTs, getSeasonReleaseTs(activeSeason));
 
   function countByKind(records) {
     let gifts = 0;

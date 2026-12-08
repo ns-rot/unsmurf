@@ -1611,79 +1611,122 @@ export function buildVolumeValueSeries(buckets, period, domainMin, domainMax) {
   return smoothVolumeValueSeries(points);
 }
 
+function medianOf(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 /**
- * Build a rolling average of the paid selling price over a fixed number of
- * trades. Each output point averages the `windowTrades` trades centred on a
- * sampled trade (so a busy period averages a short span of time, a sparse
- * period a longer one). Until the centred window holds a full complement of
- * real trades (the start of history), the average is not yet calculable, so
- * the graph sits at the sampled trade's rarity junk value (see
- * RARITY_JUNK_PRICES) instead of borrowing future trades. At the end of
- * history the window shifts back onto real trades.
- * @param {Array<object>} records - raw trade records (with `timestamp`, `price`, `category`)
- * @param {number} [windowTrades] - number of trades in the averaging window
- * @param {number} [maxPoints] - cap on output points (keeps redraws cheap)
+ * Build the card's NationStates market-value (MV) history as a step series.
+ *
+ * Mirrors how NS calculates its displayed Market Value (reverse-engineered
+ * from live MVs, exact on every tested card): paid trades only, deduplicated
+ * by directional (seller, buyer) pair with each pair contributing its most
+ * recent price; the sample is the most recent `windowTrades` pairs (NS: 24).
+ * Until at least half the window (`ceil(windowTrades / 2)` pairs; NS: 12)
+ * exists the value sits at the rarity junk price (see RARITY_JUNK_PRICES);
+ * below a full window the median is over however many pairs exist. The
+ * median is rounded to NS "nice numbers" (see `roundMarketValue`) and
+ * revalued immediately after each trade, so points are emitted only where
+ * the value changes and the value is flat between points.
+ * @param {Array<object>} records - raw trade records (`timestamp`, `price`, `category`, `buyer`, `seller`)
+ * @param {number} [windowTrades] - unique-pair sample size (NS uses 24)
+ * @param {number} [maxPoints] - cap on emitted step points (keeps redraws cheap)
  * @param {number|null} [extendToTs] - when after the last trade, append a final
- *   point carrying the last average forward to this timestamp (e.g. present)
+ *   point carrying the last value forward to this timestamp (e.g. present)
  * @param {number|null} [seasonLaunchTs] - season release timestamp; when it
- *   precedes the first trade and the average starts out not yet calculable, a
- *   junk-value point is prepended there so the flat segment begins at launch
+ *   precedes the first trade and the value starts out at junk, a junk-value
+ *   point is prepended there so the flat segment begins at launch
  * @returns {Array<{ timeCenter: number, avgPrice: number, count: number }>}
  */
-export function buildRollingAverage(records, windowTrades = 20, maxPoints = 240, extendToTs = null, seasonLaunchTs = null) {
+export function buildRollingAverage(records, windowTrades = 24, maxPoints = 240, extendToTs = null, seasonLaunchTs = null) {
   if (!Array.isArray(records) || records.length === 0) return [];
   const pts = [];
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
     const ts = r ? (typeof r.timestamp === "number" ? r.timestamp : r.ts) : NaN;
     if (r && typeof ts === "number" && Number.isFinite(ts) && r.price > 0) {
-      pts.push({ ts, price: r.price, rarity: normalizeRarity(r.category ?? r.rarity) });
+      const buyer = r.buyer == null ? "" : String(r.buyer).trim().toLowerCase();
+      const seller = r.seller == null ? "" : String(r.seller).trim().toLowerCase();
+      if (buyer && seller && buyer === seller) continue;
+      pts.push({
+        ts,
+        price: r.price,
+        rarity: normalizeRarity(r.category ?? r.rarity),
+        // Directional pair; records without nations count each trade separately.
+        pairKey: buyer && seller ? `${seller}>${buyer}` : `__trade_${i}`,
+      });
     }
   }
   if (pts.length === 0) return [];
   pts.sort((a, b) => a.ts - b.ts);
 
-  const n = pts.length;
   const win = Math.max(1, windowTrades);
-  const half = Math.floor(win / 2);
+  const minPairs = Math.ceil(win / 2);
 
-  const prefix = new Array(n + 1);
-  prefix[0] = 0;
-  for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + pts[i].price;
+  // Unique directional pairs as a recency-ordered linked list (tail = most
+  // recently traded pair), so each trade touches O(win) work, not all pairs.
+  const nodes = new Map();
+  let tail = null;
+  let out = [];
+  let firstWasJunk = false;
+  let firstJunkPrice = null;
 
-  const samples = Math.min(maxPoints, n);
-  const out = [];
-  let firstWasPadded = false;
-  for (let s = 0; s < samples; s++) {
-    const idx = samples === 1 ? 0 : Math.round((s * (n - 1)) / (samples - 1));
-    let lo = idx - half;
-    let hi = lo + win;
-    if (hi > n) { hi = n; lo = n - win; }
-    const padCount = Math.max(0, -lo);
-    const aLo = Math.max(0, lo);
-    const aHi = Math.min(n, hi);
-    const actualCount = aHi - aLo;
-    const count = actualCount + padCount;
-    if (count <= 0) continue;
-    const junk = RARITY_JUNK_PRICES[pts[idx].rarity] ?? RARITY_JUNK_PRICES.C;
-    if (out.length === 0) firstWasPadded = padCount > 0;
-    out.push({
-      timeCenter: pts[idx].ts,
-      // Not yet calculable (window needs leading pads): graph at the junk
-      // value rather than blending it with the real trades available.
-      avgPrice: padCount > 0 ? junk : (prefix[aHi] - prefix[aLo]) / actualCount,
-      count,
-    });
+  for (const p of pts) {
+    let node = nodes.get(p.pairKey);
+    if (node) {
+      if (node.prev) node.prev.next = node.next;
+      if (node.next) node.next.prev = node.prev;
+      if (tail === node) tail = node.prev;
+    } else {
+      node = { price: p.price, prev: null, next: null };
+      nodes.set(p.pairKey, node);
+    }
+    node.price = p.price;
+    node.prev = tail;
+    node.next = null;
+    if (tail) tail.next = node;
+    tail = node;
+
+    const uniquePairs = nodes.size;
+    let avgPrice;
+    if (uniquePairs < minPairs) {
+      avgPrice = RARITY_JUNK_PRICES[p.rarity] ?? RARITY_JUNK_PRICES.C;
+      if (out.length === 0) {
+        firstWasJunk = true;
+        firstJunkPrice = avgPrice;
+      }
+    } else {
+      const sample = [];
+      for (let n = tail; n && sample.length < win; n = n.prev) sample.push(n.price);
+      avgPrice = roundMarketValue(medianOf(sample));
+    }
+    // Step series: emit only where the revalued MV actually changes.
+    if (out.length === 0 || out[out.length - 1].avgPrice !== avgPrice) {
+      out.push({ timeCenter: p.ts, avgPrice, count: Math.min(uniquePairs, win) });
+    }
+  }
+
+  if (maxPoints > 0 && out.length > maxPoints) {
+    const thinned = [];
+    for (let i = 0; i < maxPoints; i++) {
+      const idx = maxPoints === 1 ? 0 : Math.round((i * (out.length - 1)) / (maxPoints - 1));
+      if (thinned.length === 0 || thinned[thinned.length - 1].timeCenter !== out[idx].timeCenter) {
+        thinned.push(out[idx]);
+      }
+    }
+    out = thinned;
   }
   if (
     out.length > 0 &&
-    firstWasPadded &&
+    firstWasJunk &&
     Number.isFinite(seasonLaunchTs) &&
     seasonLaunchTs < out[0].timeCenter
   ) {
     out.unshift({
       timeCenter: seasonLaunchTs,
-      avgPrice: RARITY_JUNK_PRICES[pts[0].rarity] ?? RARITY_JUNK_PRICES.C,
+      avgPrice: firstJunkPrice ?? RARITY_JUNK_PRICES.C,
       count: win,
     });
   }
@@ -1694,6 +1737,18 @@ export function buildRollingAverage(records, windowTrades = 20, maxPoints = 240,
     }
   }
   return out;
+}
+
+/**
+ * Round a market value to NS's "nice numbers": whole bank at/above 10,
+ * nearest 0.05 below 10. NS stores MV pre-rounded like this (e.g. a median
+ * of 351.25 displays/stores as 351; 0.33 as 0.35).
+ * @param {number} value
+ * @returns {number|null}
+ */
+export function roundMarketValue(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return value >= 10 ? Math.round(value) : Math.round(value * 20) / 20;
 }
 
 /**
@@ -1716,7 +1771,9 @@ export function roundAvg(value) {
 }
 
 /**
- * Look up the rolling-average value nearest to a given timestamp.
+ * Look up the market value in effect at a given timestamp: the last point
+ * at or before `ts` (the series is a step function, revalued only at trades).
+ * Before the first point, the first point's value applies.
  * @param {Array<{ timeCenter: number, avgPrice: number }>} series
  * @param {number} ts
  * @returns {number|null}
@@ -1725,54 +1782,65 @@ export function findRollingAverageAt(series, ts) {
   if (!Array.isArray(series) || series.length === 0 || !Number.isFinite(ts)) return null;
   let lo = 0;
   let hi = series.length - 1;
-  while (lo < hi) {
+  let best = series[0];
+  while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (series[mid].timeCenter < ts) lo = mid + 1;
-    else hi = mid;
-  }
-  let best = series[lo];
-  if (lo > 0) {
-    const prev = series[lo - 1];
-    if (Math.abs(prev.timeCenter - ts) <= Math.abs(best.timeCenter - ts)) best = prev;
+    if (series[mid].timeCenter <= ts) {
+      best = series[mid];
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
   }
   return best && Number.isFinite(best.avgPrice) ? best.avgPrice : null;
 }
 
 /**
- * Rolling-average value at `ts`, interpolated between surrounding points
- * (clamped to the end values outside the series). Interpolation is in
- * log-price space for log scales (matching the drawn line on such axes)
- * and linear otherwise. Unlike trade-based lookups this is defined for
- * every timestamp the series spans, including stretches with no trades.
+ * Min/max MV over the visible window, for fitting the paid Y domain to the
+ * MV curve. Includes the value in effect at `xMin` (last point at/before it)
+ * since the step segment starting the window carries that value.
+ * @param {Array<{ timeCenter: number, avgPrice: number }>} series
+ * @param {number|null} [xMin]
+ * @param {number|null} [xMax]
+ * @returns {{ min: number|null, max: number|null }}
+ */
+export function getRollingAverageBounds(series, xMin = null, xMax = null) {
+  if (!Array.isArray(series) || series.length === 0) return { min: null, max: null };
+  let min = null;
+  let max = null;
+  let startValue = null;
+  for (let i = 0; i < series.length; i++) {
+    const p = series[i];
+    const v = p?.avgPrice;
+    if (!p || !Number.isFinite(v)) continue;
+    if (xMin != null && p.timeCenter < xMin) {
+      startValue = v;
+      continue;
+    }
+    if (xMax != null && p.timeCenter > xMax) continue;
+    if (min == null || v < min) min = v;
+    if (max == null || v > max) max = v;
+  }
+  if (startValue != null) {
+    if (min == null || startValue < min) min = startValue;
+    if (max == null || startValue > max) max = startValue;
+  }
+  return { min, max };
+}
+
+/**
+ * Market value at `ts`. NS revalues MV only at trades and holds it flat in
+ * between, so there is no interpolation: the value is the last point at or
+ * before `ts` (see `findRollingAverageAt`). `scaleMode` is accepted for
+ * call-site compatibility and ignored.
  * @param {Array<{ timeCenter: number, avgPrice: number }>} series
  * @param {number} ts
  * @param {string} [scaleMode]
  * @returns {number|null}
  */
 export function interpolateRollingAverageAt(series, ts, scaleMode = "log") {
-  if (!Array.isArray(series) || series.length === 0 || !Number.isFinite(ts)) return null;
-  const first = series[0];
-  const last = series[series.length - 1];
-  if (ts <= first.timeCenter) return Number.isFinite(first.avgPrice) ? first.avgPrice : null;
-  if (ts >= last.timeCenter) return Number.isFinite(last.avgPrice) ? last.avgPrice : null;
-  let lo = 0;
-  let hi = series.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (series[mid].timeCenter <= ts) lo = mid + 1;
-    else hi = mid;
-  }
-  const b = series[lo];
-  const a = series[lo - 1];
-  if (!a || !Number.isFinite(a.avgPrice) || !Number.isFinite(b.avgPrice)) return null;
-  if (b.timeCenter === a.timeCenter) return b.avgPrice;
-  const t = (ts - a.timeCenter) / (b.timeCenter - a.timeCenter);
-  if (scaleMode === "linear" || a.avgPrice <= 0 || b.avgPrice <= 0) {
-    return a.avgPrice + (b.avgPrice - a.avgPrice) * t;
-  }
-  const la = Math.log10(a.avgPrice);
-  const lb = Math.log10(b.avgPrice);
-  return Math.pow(10, la + (lb - la) * t);
+  void scaleMode;
+  return findRollingAverageAt(series, ts);
 }
 
 /**
