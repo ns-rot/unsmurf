@@ -845,6 +845,10 @@ body:is(.dark *){
   visibility: collapse;
 }
 
+.static{
+  position: static;
+}
+
 .fixed{
   position: fixed;
 }
@@ -3132,6 +3136,10 @@ body {
   cursor: not-allowed;
 }
 
+.disabled\:cursor-wait:disabled{
+  cursor: wait;
+}
+
 .disabled\:opacity-40:disabled{
   opacity: 0.4;
 }
@@ -3575,6 +3583,10 @@ body {
 
   .sm\:mt-3{
     margin-top: 0.75rem;
+  }
+
+  .sm\:inline{
+    display: inline;
   }
 
   .sm\:flex{
