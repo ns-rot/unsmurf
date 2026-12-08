@@ -36,6 +36,8 @@ import {
   getSeasonReleaseMarkers,
   getSeasonReleaseTs,
   getAllRangeWindow,
+  pickRandomSeason,
+  RANDOM_SEASON_WEIGHTS,
   buildRollingAverage,
 } from "../src/tradePlotUtils.js";
 
@@ -128,6 +130,24 @@ test("getSeasonReleaseTs and getAllRangeWindow span from season release to prese
   assert.equal(getAllRangeWindow("", now), null);
   assert.equal(getAllRangeWindow(2, localTs(2019, 10, 28)), null);
   assert.equal(getAllRangeWindow(2, NaN), null);
+});
+
+test("pickRandomSeason weights Season 4 at 90% and Seasons 1-3 evenly", () => {
+  assert.ok(Math.abs(RANDOM_SEASON_WEIGHTS.reduce((a, w) => a + w.weight, 0) - 1) < 1e-9);
+  assert.equal(RANDOM_SEASON_WEIGHTS[0].season, 4);
+  assert.ok(Math.abs(RANDOM_SEASON_WEIGHTS[0].weight - 0.9) < 1e-12);
+  assert.deepEqual(RANDOM_SEASON_WEIGHTS.slice(1).map((w) => w.season), [1, 2, 3]);
+
+  assert.equal(pickRandomSeason(0), 4);
+  assert.equal(pickRandomSeason(0.899999), 4);
+  assert.equal(pickRandomSeason(0.9), 1);
+  assert.equal(pickRandomSeason(0.9 + 1 / 30 - 1e-9), 1);
+  assert.equal(pickRandomSeason(0.9 + 1 / 30), 2);
+  assert.equal(pickRandomSeason(0.9 + 2 / 30 - 1e-9), 2);
+  assert.equal(pickRandomSeason(0.9 + 2 / 30), 3);
+  assert.equal(pickRandomSeason(0.999999), 3);
+  // Rolls at/after the total weight fall through to the last season.
+  assert.equal(pickRandomSeason(1), 3);
 });
 
 test("buildRollingAverage carries the last value forward to extendToTs", () => {

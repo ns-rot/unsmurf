@@ -10,7 +10,7 @@ import {
 } from "./settingsUtils";
 import { useSettings } from "./settingsStore";
 import { createVersionedStorage } from "./storageUtils";
-import { findRollingAverageAt } from "./tradePlotUtils.js";
+import { findRollingAverageAt, pickRandomSeason } from "./tradePlotUtils.js";
 import {
   findPuppetmaster,
   isNationCurrent,
@@ -297,9 +297,12 @@ export async function fetchCardSeasons(cardId) {
 
 // Nagi's random embed exposes the chosen card and its season thumbnails in a
 // card-data JSON script. This endpoint requires Nagi to allow CORS for fetch.
+// The draw is weighted towards Season 4 (see RANDOM_SEASON_WEIGHTS): roll a
+// season first, then ask the endpoint for a random card from that season.
 export async function fetchRandomCardData() {
   try {
-    const response = await fetch("https://nagi.rotenaple.com/embed/random?data=1");
+    const season = pickRandomSeason();
+    const response = await fetch(`https://nagi.rotenaple.com/embed/random?season=${season}&data=1`);
     if (!response.ok) return null;
     const html = await response.text();
     const payload = html.match(/<script\s+id=["']card-data["'][^>]*>([\s\S]*?)<\/script>/i)?.[1];
@@ -308,6 +311,8 @@ export async function fetchRandomCardData() {
     if (!data?.card?.cardid || data?.card?.season == null) return null;
     return {
       card: data.card,
+      // The payload lists every season this nation has a card in, regardless
+      // of the season filter used for the draw, so the switcher stays complete.
       seasons: (Array.isArray(data.seasons) ? data.seasons : [])
         .filter((entry) => entry?.season != null)
         .map((entry) => ({

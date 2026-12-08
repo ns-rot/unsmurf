@@ -102,6 +102,30 @@ export function getAllRangeWindow(cardSeason, nowTs) {
   return [start, nowTs];
 }
 
+// Random-card season draw: Season 4 carries 90% weight; Seasons 1–3 share
+// the remaining 10% evenly. Off-season cards are hard to come by, so an even
+// draw would mostly showcase cards viewers cannot obtain.
+export const RANDOM_SEASON_WEIGHTS = [
+  { season: 4, weight: 0.9 },
+  { season: 1, weight: 0.1 / 3 },
+  { season: 2, weight: 0.1 / 3 },
+  { season: 3, weight: 0.1 / 3 },
+];
+
+/**
+ * Pick a season for the random-card draw from a uniform roll in [0, 1).
+ * @param {number} [roll]
+ * @returns {number}
+ */
+export function pickRandomSeason(roll = Math.random()) {
+  let cumulative = 0;
+  for (const { season, weight } of RANDOM_SEASON_WEIGHTS) {
+    cumulative += weight;
+    if (roll < cumulative) return season;
+  }
+  return RANDOM_SEASON_WEIGHTS[RANDOM_SEASON_WEIGHTS.length - 1].season;
+}
+
 export const PERIOD_LADDER = [
   { id: "1s", sec: 1 },
   { id: "10s", sec: 10 },
