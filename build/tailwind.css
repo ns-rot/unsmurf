@@ -2994,6 +2994,14 @@ textarea:focus-visible,
   outline: none !important;
 }
 
+/* Explicit opt-out for elements focused programmatically on mount
+   (e.g. a modal's close button): without this the global outline
+   above draws a rectangle around them as soon as the modal opens. */
+
+.no-focus-outline:focus-visible {
+  outline: none !important;
+}
+
 /* Honor reduced-motion preferences globally: kill long animations and
    transitions rather than letting each component opt in. */
 
