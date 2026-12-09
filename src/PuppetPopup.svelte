@@ -135,7 +135,10 @@
 
   let scrollContainer;
   let containerHeight = 0;
-  let windowWidth = 0;
+  let containerWidth = 0;
+  // Seed from the real viewport: starting at 0 made the first paint use
+  // the 2-column layout until bind:innerWidth landed.
+  let windowWidth = typeof window !== "undefined" ? window.innerWidth : 0;
 
   const ROW_HEIGHT = 40;
 
@@ -152,18 +155,21 @@
   // sum them, and render only the rows overlapping the scroll viewport
   // (plus overscan). Spacer heights above/below preserve total scroll
   // height, so the scrollbar thumb size/position stay truthful.
-  // Measured heights (from rendered rows) override estimates, with a
-  // global calibration ratio for the rest — otherwise estimation drift
-  // accumulates over thousands of rows and seek-rail jumps land wrong.
-  const measuredHeights = new Map();
-  let measureVersion = 0;
+  // Row heights are a PURE function of (list, column count, container
+  // width) — estimated from wrapped-line counts, never adjusted from
+  // measurements. A previous version fed measured heights back through
+  // a global calibration ratio, which rescaled every unmeasured row on
+  // each measurement: row tops kept shifting between seeks, so landing
+  // positions drifted and repeated seeks to the same letter landed in
+  // different places. With pure heights, spacers, pinned rows and
+  // rowTops agree by construction and seeks are deterministic. Estimate
+  // accuracy now only affects whitespace/clipping, not positions — the
+  // /9 divisor and the word-wrap simulation err on the tall side.
   // NOTE: no reactive reset block here — one that assigns listScrollTop
   // re-runs whenever listScrollTop changes, which would snap every
   // programmatic jump (and manual scroll) back to the top. Resetting is
   // explicit, from the sort buttons only; a new master remounts fresh.
   function resetVirtualScroll() {
-    measuredHeights.clear();
-    measureVersion++;
     listScrollTop = 0;
     if (scrollContainer) scrollContainer.scrollTop = 0;
   }
@@ -175,31 +181,42 @@
     }
     return rows;
   })();
+  // Greedy word-wrap line count at a given chars/line budget. Long
+  // words break anywhere (the link uses overflow-wrap:anywhere).
+  function estimateWrappedLines(text, charsPerLine) {
+    let lines = 1;
+    let cur = 0;
+    for (const word of text.split(" ")) {
+      const len = word.length;
+      if (len === 0) continue;
+      if (cur > 0 && cur + 1 + len <= charsPerLine) {
+        cur += 1 + len;
+        continue;
+      }
+      if (cur > 0) lines++;
+      if (len <= charsPerLine) {
+        cur = len;
+      } else {
+        const extra = Math.floor((len - 1) / charsPerLine);
+        lines += extra;
+        cur = len - extra * charsPerLine;
+      }
+    }
+    return lines;
+  }
   $: estimatedRowHeights = virtualRows.map((row) => {
-    const popupW = windowWidth < 640 ? windowWidth * 0.95 : windowWidth * 0.75;
+    // Prefer the scroll container's real width over guessing the popup
+    // is 75% of the viewport (scrollbar, padding, <640px cases drift).
+    const popupW = containerWidth || (windowWidth < 640 ? windowWidth * 0.95 : windowWidth * 0.75);
     const colW = Math.max(60, (popupW - 72) / Math.max(1, numColumns) - 8);
     const charsPerLine = Math.max(6, Math.floor((colW - 28) / 9));
     let h = ROW_HEIGHT;
     for (const p of row) {
-      const lines = Math.max(1, Math.ceil(p.length / charsPerLine));
-      h = Math.max(h, lines * 20 + 8);
+      h = Math.max(h, estimateWrappedLines(p, charsPerLine) * 20 + 8);
     }
     return h;
   });
-  $: calibration = (() => {
-    void measureVersion;
-    let m = 0;
-    let e = 0;
-    for (const [idx, h] of measuredHeights) {
-      const est = estimatedRowHeights[idx];
-      if (est) {
-        m += h;
-        e += est;
-      }
-    }
-    return e ? Math.min(1.3, Math.max(0.75, m / e)) : 1;
-  })();
-  $: rowHeights = estimatedRowHeights.map((h, i) => measuredHeights.get(i) ?? h * calibration);
+  $: rowHeights = estimatedRowHeights;
   $: rowTops = (() => {
     const tops = [];
     let y = 0;
@@ -406,109 +423,79 @@
     ? Math.max(14, Math.min(24, Math.floor(((containerHeight || 550) - 24) / seekSections.length)))
     : 24;
 
-  function measureVisibleRows() {
-    if (!scrollContainer) return;
-    let changed = false;
-    for (const el of scrollContainer.querySelectorAll("[data-vrow]")) {
-      const idx = Number(el.dataset.vrow);
-      const h = el.offsetHeight;
-      if (h > 0 && measuredHeights.get(idx) !== h) {
-        measuredHeights.set(idx, h);
-        changed = true;
+  async function waitForScrollSettle(sc, destTop) {
+    // Break when the position is stable (animation done), regardless
+    // of distance to destTop — scrollToDestTop retries if anchoring
+    // left it off target, so waiting for <4px here would just burn
+    // the full timeout on every nudged landing.
+    let last = -1;
+    let stable = 0;
+    for (let w = 0; w < 40; w++) {
+      await new Promise((r) => setTimeout(r, 50));
+      if (Math.abs(sc.scrollTop - last) < 1) {
+        if (++stable >= 2) break;
+      } else {
+        stable = 0;
       }
+      last = sc.scrollTop;
     }
-    if (changed) measureVersion++;
   }
-
-  let measureScheduled = false;
-  let jumpInProgress = false;
+  // Smooth-scroll to destTop, re-issuing if scroll anchoring nudged
+  // the settled position off target (observed: ~28px on far seeks).
+  async function scrollToDestTop(sc, destTop) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      listScrollTop = destTop;
+      sc.scrollTo({ top: destTop, behavior: "smooth" });
+      await waitForScrollSettle(sc, destTop);
+      if (Math.abs(sc.scrollTop - destTop) < 2) break;
+    }
+  }
   async function scrollToSection(index) {
     if (index === undefined || !scrollContainer) return;
-    // Ease-in place rather than scrolling through the whole list:
-    // silently jump to just before the target (just after it when
-    // seeking backwards), measure there to calibrate the exact top,
-    // then smoothly animate the short remaining distance into place.
-    // Height recalibration stays frozen during the animation itself so
-    // the spacers/total height can't shift under it (no overshoot).
+    // Destination is rowTops[row] by construction: the top spacer is
+    // rowTops[startRow] tall and rows are pinned to rowHeights, so a
+    // row's content-box top is exactly its rowTops entry (verified in
+    // Chrome: settled spacer rect == style height, element delta ==
+    // rowTop - scrollTop). Do NOT measure the element instead:
+    // getBoundingClientRect() taken in the same turn as the preroll
+    // render returns the spacer at its PREVIOUS height (layout lags
+    // the flush), which sent every seek to roughly the previous
+    // scroll position + one viewport. Pure rowTops need no
+    // measurement and are identical on every seek to the same section.
     const row = Math.floor(index / Math.max(1, numColumns));
     const sc = scrollContainer;
     const PREROLL = 360;
-    // Close target: do it the real way — smooth-scroll directly from the
-    // current position (a no-op if already there, e.g. clicking the same
-    // rail letter twice), instead of the preroll jump-and-return.
-    if (Math.abs((rowTops[row] || 0) - sc.scrollTop) <= PREROLL * 2) {
-      jumpInProgress = true;
-      try {
-        const el0 = document.getElementById(`puppet-${index}`);
-        const destTop = el0 ? Math.max(0, el0.offsetTop - 16) : rowTops[row] || 0;
-        listScrollTop = destTop;
-        sc.scrollTo({ top: destTop, behavior: "smooth" });
-        let last = -1;
-        for (let w = 0; w < 40; w++) {
-          await new Promise((r) => setTimeout(r, 50));
-          if (Math.abs(sc.scrollTop - last) < 1 && Math.abs(sc.scrollTop - destTop) < 4) break;
-          last = sc.scrollTop;
-        }
-      } finally {
-        jumpInProgress = false;
-      }
+    const destTop = Math.max(0, rowTops[row] || 0);
+    // Close target: smooth-scroll directly from the current position
+    // (a no-op if already there, e.g. clicking the same rail letter
+    // twice), instead of the preroll jump-and-return.
+    if (Math.abs(destTop - sc.scrollTop) <= PREROLL * 2) {
+      await scrollToDestTop(sc, destTop);
       return;
     }
-    jumpInProgress = true;
+    // Far target: silently jump to just before the destination (just
+    // after it when seeking backwards), render that window, then
+    // smoothly glide the short remaining distance into place instead
+    // of animating through the whole list.
     const prevBehavior = sc.style.scrollBehavior;
     try {
-      // Pre-render the destination window (instant jump to just before
-      // the target), measure it, and read the target's exact DOM offset.
-      // The single smooth animation then goes straight to that offset —
-      // no measuring afterwards, so nothing shifts/corrects mid-flight.
-      const targetTop0 = rowTops[row] || 0;
-      const dir = targetTop0 >= sc.scrollTop ? 1 : -1;
+      const dir = destTop >= sc.scrollTop ? 1 : -1;
       const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
-      const startPos = Math.max(0, Math.min(targetTop0 - dir * PREROLL, maxScroll));
+      const startPos = Math.max(0, Math.min(destTop - dir * PREROLL, maxScroll));
       sc.style.scrollBehavior = "auto";
       listScrollTop = startPos;
       sc.scrollTop = startPos;
       await tick();
-      measureVisibleRows();
-      await tick();
-      let el = document.getElementById(`puppet-${index}`);
-      for (let iter = 0; el == null && iter < 3; iter++) {
-        const top = rowTops[row] || 0;
-        listScrollTop = top;
-        sc.scrollTop = top;
-        await tick();
-        measureVisibleRows();
-        await tick();
-        el = document.getElementById(`puppet-${index}`);
-      }
-      const destTop = el ? Math.max(0, el.offsetTop - 16) : rowTops[row] || 0;
       sc.style.scrollBehavior = prevBehavior;
-      listScrollTop = destTop;
-      sc.scrollTo({ top: destTop, behavior: "smooth" });
-      let last = -1;
-      for (let w = 0; w < 40; w++) {
-        await new Promise((r) => setTimeout(r, 50));
-        if (Math.abs(sc.scrollTop - last) < 1 && Math.abs(sc.scrollTop - destTop) < 4) break;
-        last = sc.scrollTop;
-      }
+      await scrollToDestTop(sc, destTop);
     } finally {
-      jumpInProgress = false;
       sc.style.scrollBehavior = prevBehavior;
-      // No measuring here: recalibrating now would shift spacers under
-      // the settled viewport and look like a correction jump.
     }
   }
 
   function handleListScroll() {
     if (!scrollContainer) return;
     listScrollTop = scrollContainer.scrollTop;
-    if (!jumpInProgress && !measureScheduled) {
-      measureScheduled = true;
-      tick().then(() => {
-        measureVisibleRows();
-        measureScheduled = false;
-      });
-    }
   }
 
   let closeBtn = null;
@@ -519,7 +506,6 @@
   onMount(() => {
     const opener = document.activeElement;
     closeBtn?.focus();
-    tick().then(() => measureVisibleRows());
     return () => {
       if (opener && opener !== document.body) opener.focus?.();
     };
@@ -583,7 +569,7 @@
         <button
           bind:this={closeBtn}
           on:click={onClose}
-          class="p-2 -m-2 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 focus:outline-none"
+          class="p-2 -m-2 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 focus:outline-none no-focus-outline"
           aria-label="Close popup"
         >
           <svg
@@ -610,6 +596,7 @@
         class="flex-grow pl-3 pr-14 py-4 sm:pl-4 sm:py-4 sm:pr-14 overflow-auto scroll-smooth"
         bind:this={scrollContainer}
         bind:clientHeight={containerHeight}
+        bind:clientWidth={containerWidth}
         on:scroll={handleListScroll}
       >
         <!-- Virtualized rendering: spacers preserve the full scroll height
