@@ -34,7 +34,7 @@
 
 <div bind:clientWidth={width} class="min-w-0">
   {#if loading}
-    <LoadingTable {title} content="Loading data..." />
+    <LoadingTable {title} content="Loading data..." minHeight="420px" />
   {:else}
     <CollapsibleTable
       {title}

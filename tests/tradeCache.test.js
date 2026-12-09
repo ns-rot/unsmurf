@@ -839,11 +839,98 @@ test("segment append: budget eviction removes base and segments together", async
   assert.ok((await bucket.stats()).bytes <= 6000);
 });
 
+test("bucket: clear() during in-flight revalidation is not undone by its persist", async () => {
+  const adapter = createMemoryAdapter();
+  let nowVal = 0;
+  const bucket = createTradeBucket({ namespace: "nation-trades", adapter, now: () => nowVal, freshMs: 1000 });
+  await bucket.fetchThrough("seller:z", { loadFull: async () => [trade(100)] });
+  nowVal = 5000;
+  let resolveDelta;
+  const stale = await bucket.fetchThrough("seller:z", {
+    loadFull: async () => [trade(100)],
+    loadDelta: () => new Promise((r) => { resolveDelta = r; }),
+  });
+  await bucket.clear();
+  resolveDelta([trade(200)]);
+  await stale.revalidated;
+  assert.equal(await bucket.get("seller:z"), null);
+  assert.equal((await adapter.list()).length, 0);
+});
+
+test("bucket: manual refresh does not join a weaker in-flight delta; it chains after", async () => {
+  const adapter = createMemoryAdapter();
+  let nowVal = 0;
+  const bucket = createTradeBucket({ namespace: "nation-trades", adapter, now: () => nowVal, freshMs: 1000 });
+  await bucket.fetchThrough("seller:m", { loadFull: async () => [trade(300), trade(200)] });
+  nowVal = 5000;
+
+  const sinces = [];
+  const deferreds = [];
+  const loadDelta = (since) => {
+    sinces.push(since);
+    return new Promise((r) => deferreds.push(r));
+  };
+  const auto = await bucket.fetchThrough("seller:m", {
+    loadFull: async () => { throw new Error("must not full-fetch"); },
+    loadDelta,
+  });
+  assert.equal(auto.source, "cache-stale");
+  const manualPromise = bucket.fetchThrough("seller:m", {
+    forceRefresh: true,
+    loadFull: async () => { throw new Error("must not full-fetch"); },
+    loadDelta,
+  });
+  deferreds[0]([trade(400)]);
+  await auto.revalidated;
+  for (let i = 0; i < 100 && deferreds.length < 2; i++) {
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  assert.equal(deferreds.length, 2, "manual refresh chained its own delta after the auto one");
+  assert.equal(sinces[0], sincetimeForWatermark(300, 7));
+  assert.equal(sinces[1], sincetimeForWatermark(400, 30));
+  deferreds[1]([trade(500)]);
+  const manual = await manualPromise;
+  assert.equal(manual.mode, "delta");
+  assert.deepEqual(manual.value.map((t) => t.timestamp), [500, 400, 300, 200]);
+});
+
+test("segment append: two buckets (tabs) appending concurrently union their segments", async () => {
+  const adapter = createMemoryAdapter();
+  let nowVal = 0;
+  const base = Array.from({ length: 2000 }, (_, i) => trade(3000 - i));
+  const opts = () => ({ namespace: "nation-trades", adapter, now: () => nowVal, freshMs: 1000 });
+  const bucketA = createTradeBucket(opts());
+  await bucketA.fetchThrough("seller:shared", { loadFull: async () => base });
+  const bucketB = createTradeBucket(opts());
+  await bucketB.fetchThrough("seller:shared", {
+    loadFull: async () => { throw new Error("B must load from storage"); },
+  });
+
+  nowVal = 5000;
+  const staleA = await bucketA.fetchThrough("seller:shared", {
+    loadFull: async () => base,
+    loadDelta: async () => [trade(4000)],
+  });
+  await staleA.revalidated;
+
+  nowVal = 6000;
+  const staleB = await bucketB.fetchThrough("seller:shared", {
+    loadFull: async () => base,
+    loadDelta: async () => [trade(5000)],
+  });
+  await staleB.revalidated;
+
+  const bucketC = createTradeBucket(opts());
+  const got = await bucketC.get("seller:shared");
+  assert.equal(got.count, 2002);
+  assert.deepEqual(got.value.slice(0, 3).map((t) => t.timestamp), [5000, 4000, 3000]);
+  assert.equal((await adapter.list()).filter((r) => r.kind === "segment").length, 2);
+});
+
 test("clearLegacyTradeLocalStorage removes prod and beta legacy keys only", () => {
   const storage = {
     unsmurf_cache_buyer_k16: "1",
     unsmurf_cache_card_1_4: "2",
-    beta_unsmurf_cache_seller_x: "3",
     unsmurfSettings: "keep",
     unsmurf_random_state: "keep",
   };
@@ -852,6 +939,25 @@ test("clearLegacyTradeLocalStorage removes prod and beta legacy keys only", () =
     enumerable: false,
   });
   const removed = clearLegacyTradeLocalStorage(storage);
-  assert.equal(removed, 3);
+  assert.equal(removed, 2);
   assert.deepEqual(Object.keys(storage).sort(), ["unsmurfSettings", "unsmurf_random_state"].sort());
+});
+
+test("clearLegacyTradeLocalStorage works under the beta Storage patch (physical keys)", () => {
+  // Simulate beta: physical keys carry beta_ prefix and removeItem prepends
+  // it again (public/index.html patch). Passing physical keys straight to
+  // removeItem would double-prefix and no-op.
+  const storage = {
+    beta_unsmurf_cache_buyer_k16: "1",
+    beta_unsmurf_cache_card_1_4: "2",
+    beta_unsmurfSettings: "keep",
+    beta_unsmurf_random_state: "keep",
+  };
+  Object.defineProperty(storage, "removeItem", {
+    value: (k) => delete storage[`beta_${k}`],
+    enumerable: false,
+  });
+  const removed = clearLegacyTradeLocalStorage(storage);
+  assert.equal(removed, 2);
+  assert.deepEqual(Object.keys(storage).sort(), ["beta_unsmurfSettings", "beta_unsmurf_random_state"].sort());
 });

@@ -3,6 +3,7 @@
   import { uncanonicalizeName } from "./settingsUtils.js";
   import { settingsStore } from "./settingsStore.js";
   import { isNationCurrent } from "./sheetFetch.js";
+  import { optimizeChordOrder } from "./tradePlotUtils.js";
 
   export let flow = null; // result of buildGiftFlow()
   export let globalSearch = "";
@@ -34,8 +35,12 @@
   let R_RING0 = 239; // player arc inner edge
   let R_RING1 = 254; // player arc outer edge
   let R_LABEL = 270; // label anchor radius
-  const GAP = 0.05; // between groups (rad)
-  const HALF_GAP = 0.014; // between a group's sent and received halves (rad)
+  // Minimum clearances in viewBox arc-length units (converted to radians
+  // at R_RIB in buildModel). Minimising total gap subject to the arcs not
+  // touching puts the optimum on the constraint boundary, i.e. exactly
+  // these minima: ~5× the widest stroke, plus anti-aliasing room.
+  const MIN_GAP_ARC = 6; // between groups
+  const MIN_HALF_GAP_ARC = 3; // between a group's sent and received halves
   const LABEL_FONT = 14; // base label size in viewBox units
   let LABEL_ROOM = CX - R_LABEL - 18; // room for a full label in either side column
   const LIST_MAX = 6;
@@ -124,19 +129,62 @@
     );
   }
 
-  // Within-group flow: a rounded petal spanning the group's sent→received
-  // seam, bulging inward. Depth scales with its width.
+  // Within-group flow: a filled petal spanning the group's sent→received
+  // seam, bulging inward. Like every other flow in a chord diagram it
+  // fills the interior — a dominant self-trader should look mostly filled,
+  // not hollow. It is drawn *behind* the between-player ribbons, so small
+  // traders' flows render on top instead of being masked. `within` is
+  // drawn largest-span first, so contained petals nest cleanly on top.
   function selfPetal(r) {
     const span = r.ta1 - r.sa0;
-    const dip = Math.min(84, 16 + R_RIB * span * 0.7);
-    const ctlR = Math.max(10, R_RIB - dip * 1.33);
     const large = span > Math.PI ? 1 : 0;
+    // Arch shape: quadratic (same curve family as the between-player
+    // ribbons). Tested in situ against the old centre-pinched cubic
+    // (pointed apex, large empty wedge) and a correctly-oriented sampled
+    // catenary of equal sagitta (deflection maximal at the apex, zero at
+    // the ends — an earlier draft inverted that profile and bowed the
+    // wrong way); the corrected catenary rendered essentially identically,
+    // so the native single-segment quadratic is kept.
+    const p0 = polar(r.sa0, R_RIB);
+    const p1 = polar(r.ta1, R_RIB);
+    // Apex radius blends between the centre-control depth (d/2, too deep
+    // for small spans — it crosses the node's own between-ribbons) and
+    // the sagitta depth ((R−18)·cos(span/2), too shallow — a thin sliver
+    // that undersells the count). The blend keeps small self-petals as
+    // clearly visible seam lenses while clearing adjacent ribbons.
+    // Wide spans (> π) scale taller: the control point
+    // overshoots past the centre, opposite the chord midpoint, by a
+    // factor growing with span — apex radius drops from d/2 toward d/5 —
+    // so the arch clears the tips of the smaller spans it contains.
+    // (Quadratic apex = midpoint of chord-midpoint and control point,
+    // hence control magnitude = 2ρ − d along the chord-midpoint direction.)
+    const mRelX = (p0.x + p1.x) / 2 - CX;
+    const mRelY = (p0.y + p1.y) / 2 - CY;
+    const dMid = Math.hypot(mRelX, mRelY);
+    let ctrlX = CX;
+    let ctrlY = CY;
+    let apexR = 0;
+    if (dMid > 1e-6) {
+      let rho;
+      if (span <= Math.PI) {
+        const rhoDeep = dMid / 2;
+        const rhoShallow = (R_RIB - 18) * Math.cos(span / 2);
+        rho = rhoDeep + 0.55 * (rhoShallow - rhoDeep);
+      } else {
+        const over = Math.min(0.6, ((span - Math.PI) / Math.PI) * 0.6);
+        rho = ((1 - over) / 2) * dMid;
+      }
+      const cMag = 2 * rho - dMid;
+      ctrlX = CX + (cMag / dMid) * mRelX;
+      ctrlY = CY + (cMag / dMid) * mRelY;
+      apexR = rho;
+    }
     const path =
-      `M ${f2(polar(r.sa0, R_RIB))} ` +
-      `A ${R_RIB} ${R_RIB} 0 ${large} 1 ${f2(polar(r.ta1, R_RIB))} ` +
-      `C ${f2(polar(r.ta1, ctlR))} ${f2(polar(r.sa0, ctlR))} ${f2(polar(r.sa0, R_RIB))} Z`;
-    const lp = polar((r.sa0 + r.ta1) / 2, R_RIB - dip * 0.45);
-    return { path, lx: lp.x, ly: lp.y, roomy: R_RIB * span > 16 && dip > 26 };
+      `M ${f2(p0)} ` +
+      `A ${R_RIB} ${R_RIB} 0 ${large} 1 ${f2(p1)} ` +
+      `Q ${ctrlX.toFixed(2)} ${ctrlY.toFixed(2)} ${f2(p0)} Z`;
+    const lp = polar((r.sa0 + r.ta1) / 2, (R_RIB + apexR) / 2);
+    return { path, lx: lp.x, ly: lp.y, roomy: R_RIB * span > 16 && R_RIB - apexR > 26 };
   }
 
   function wrapName(name, maxChars) {
@@ -165,14 +213,46 @@
   // label back to its arc.
   function layoutLabels(nodes, lines, fontSize) {
     const items = nodes.map((nd, k) => {
-      const mid = (nd.startSent + nd.endRecv) / 2;
-      const right = Math.sin(mid) >= -1e-9 && mid <= Math.PI + 1e-9;
+      // Normalise: the ring may be rotated, so midpoints can exceed 2π.
+      const midRaw = (nd.startSent + nd.endRecv) / 2;
+      const midNorm = ((midRaw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+      const right = midNorm <= Math.PI; // sin(mid) >= 0 on [0, π]
+      // Leader attachment: relax the midpoint rule. Attach at the point
+      // of the arc closest to the horizontal diameter on the label's
+      // side (π/2 right, 3π/2 left), inset from the arc ends so the line
+      // still lands inside the sector. The radial leg then meets the
+      // horizontal leg at the elbow with the least diagonal sprawl —
+      // horizontal-first leaders instead of crab-leg diagonals. The
+      // label's ideal height follows the attachment point, keeping the
+      // horizontal leg horizontal before push-apart spacing.
+      const len = nd.endRecv - nd.startSent;
+      const desiredBase = right ? Math.PI / 2 : (3 * Math.PI) / 2;
+      const desired = desiredBase + Math.round((midRaw - desiredBase) / (Math.PI * 2)) * Math.PI * 2;
+      const inset = Math.min(0.06, len * 0.18);
+      const attach =
+        len > inset * 2
+          ? Math.min(Math.max(desired, nd.startSent + inset), nd.endRecv - inset)
+          : midRaw;
       const height = Math.max(1, lines[k]?.length || 1) * fontSize * 1.16;
-      return { k, mid, right, y: CY - R_LABEL * Math.cos(mid), height };
+      // Reachable label-centre heights for a perfectly flat leader: the
+      // horizontal line at that height must intersect this node's arc.
+      const R0 = R_RING1 + 2;
+      let cosMin = Math.min(Math.cos(nd.startSent), Math.cos(nd.endRecv));
+      let cosMax = Math.max(Math.cos(nd.startSent), Math.cos(nd.endRecv));
+      for (let m = Math.ceil(nd.startSent / Math.PI); m <= Math.floor(nd.endRecv / Math.PI); m++) {
+        cosMin = Math.min(cosMin, Math.cos(m * Math.PI));
+        cosMax = Math.max(cosMax, Math.cos(m * Math.PI));
+      }
+      const yLo = CY - R0 * cosMax;
+      const yHi = CY - R0 * cosMin;
+      return { k, mid: attach, right, y: CY - R_LABEL * Math.cos(attach), height, a0: nd.startSent, a1: nd.endRecv, yLo, yHi };
     });
     const minY = CY - R_RING1;
     const maxY = CY + R_RING1;
-    const gap = fontSize * 0.08;
+    // Relaxed packing: a comfortable minimum gap rather than packing
+    // labels tight against each other — columns are rarely full, and
+    // breathing room lets straight leaders fan cleanly (below).
+    const gap = fontSize * 0.28;
     for (const side of [true, false]) {
       const col = items.filter((it) => it.right === side).sort((a, b) => a.y - b.y);
       for (let i = 0; i < col.length; i++) {
@@ -184,6 +264,20 @@
         const item = col[i];
         const next = col[i + 1];
         item.y = Math.min(item.y, maxY - item.height / 2, next ? next.y - next.height / 2 - gap - item.height / 2 : Infinity);
+      }
+      // Flat-leader repair: if push-apart moved a label outside its arc's
+      // reachable height range, clamp it back into range — but only when
+      // neighbour gaps still hold, so labels never overlap for this.
+      for (let i = 0; i < col.length; i++) {
+        const item = col[i];
+        if (item.y < item.yLo || item.y > item.yHi) {
+          const cy = Math.min(Math.max(item.y, item.yLo), item.yHi);
+          const prev = col[i - 1];
+          const next = col[i + 1];
+          const okPrev = !prev || cy - prev.y >= (prev.height + item.height) / 2 + gap;
+          const okNext = !next || next.y - cy >= (item.height + next.height) / 2 + gap;
+          if (okPrev && okNext) item.y = cy;
+        }
       }
     }
     return items.map((it) => {
@@ -197,11 +291,38 @@
       const swX = it.right ? x - gap - sw : x + gap;
       const from = polar(it.mid, R_RING1 + 2);
       const to = { x: it.right ? swX - 7 : swX + sw + 7, y: it.y };
+      // Elbow sits on the label's height line: the arc-side leg may run
+      // diagonally (radially out from the sector), but the leg that
+      // attaches to the text is always perfectly horizontal.
+      const elbow = { x: polar(it.mid, R_LABEL + 8).x, y: to.y };
+      // Perfectly flat leader when possible: intersect the label's
+      // horizontal line (y = it.y) with the ring's outer edge and start
+      // there — if that point falls inside this node's arc (the usual
+      // case after push-apart), the whole leader is one horizontal
+      // segment. Otherwise fall back to the radial-then-horizontal elbow
+      // at the relaxed attachment angle.
+      let line;
+      {
+        const R0 = R_RING1 + 2;
+        const dy = it.y - CY;
+        if (Math.abs(dy) <= R0) {
+          const dxSide = Math.sqrt(R0 * R0 - dy * dy) * (it.right ? 1 : -1);
+          const px = CX + dxSide;
+          let theta = Math.atan2(dxSide, CY - it.y);
+          if (theta < 0) theta += Math.PI * 2;
+          const midRaw = (it.a0 + it.a1) / 2;
+          theta += Math.round((midRaw - theta) / (Math.PI * 2)) * Math.PI * 2;
+          if (theta >= it.a0 && theta <= it.a1) {
+            line = `M ${px.toFixed(2)} ${it.y.toFixed(2)} L ${f2(to)}`;
+          }
+        }
+        line ??= `M ${f2(from)} L ${f2(elbow)} L ${f2(to)}`;
+      }
       return {
         x,
         y: it.y,
         anchor: it.right ? "start" : "end",
-        line: `M ${f2(from)} L ${f2(to)}`,
+        line,
         swX,
         swY: it.y - sw / 2,
         swSize: sw,
@@ -291,29 +412,87 @@
     order = order.filter((gi) => subSent(gi, order) + subRecv(gi, order) > 0);
     if (order.length < 1) return null;
 
+    // Order nodes around the ring to minimise ribbon crossings/length:
+    // hill-climb swaps/relocations on the weighted circular-arrangement
+    // cost (largest node kept first), then rotate the whole ring below
+    // so arc midpoints sit near the left/right diameter for short leaders.
+    order = optimizeChordOrder(order, (a, b) => (a === b ? 0 : eff(a, b) + eff(b, a)));
+
     const giToIdx = new Map(order.map((gi, k) => [gi, k]));
     const count = order.length;
     const sent = order.map((gi) => subSent(gi, order));
     const recv = order.map((gi) => subRecv(gi, order));
     const weightTotal = sent.reduce((a, b) => a + b, 0) + recv.reduce((a, b) => a + b, 0) || 1;
-    const usable = Math.PI * 2 - (GAP + HALF_GAP) * count;
+    // Gaps at their minimum-clearance optimum (see MIN_GAP_ARC): constant
+    // arc length at the ribbon radius, not a fixed angle that would waste
+    // proportionally more circle on small diagrams / the larger mobile ring.
+    const gap = MIN_GAP_ARC / R_RIB;
+    const halfGap = MIN_HALF_GAP_ARC / R_RIB;
+    const usable = Math.PI * 2 - (gap + halfGap) * count;
     const unit = usable / weightTotal; // radians per transfer, identical at both ends
 
+    // Unrotated spans and arc midpoints (for the rotation optimum below).
+    const spans = order.map((_, k) => {
+      const wSent = sent[k] * unit;
+      const wRecv = recv[k] * unit;
+      const hg = sent[k] && recv[k] ? halfGap : 0;
+      return { wSent, wRecv, hg, total: wSent + hg + wRecv };
+    });
+    const mids0 = [];
+    {
+      let acc = 0;
+      for (const s of spans) {
+        mids0.push(acc + s.total / 2);
+        acc += s.total + gap + (s.hg ? 0 : halfGap);
+      }
+    }
+
+    // Rotation optimum: a node's leader runs radially out, then
+    // horizontally to its side column, so (up to constants) its length is
+    // C − (R_LABEL+8)·|sin(mid)| — the horizontal leg shrinks as the arc
+    // midpoint approaches the left/right diameter. Rotating the whole ring
+    // by φ therefore minimises total leader length exactly when it
+    // maximises Σ|sin(mid_k + φ)|. One-dimensional periodic maximisation:
+    // fine grid + local refinement (≤10 nodes, negligible cost). Skipped
+    // on compact layouts, where labels live in a key below the ring.
+    let phase = 0;
+    if (!_compact && count > 1) {
+      const score = (phi) => mids0.reduce((s, m) => s + Math.abs(Math.sin(m + phi)), 0);
+      const STEPS = 2880;
+      let best = -Infinity;
+      for (let i = 0; i < STEPS; i++) {
+        const phi = (i / STEPS) * Math.PI * 2;
+        const sc = score(phi);
+        if (sc > best + 1e-12) { best = sc; phase = phi; }
+      }
+      let step = (Math.PI * 2) / STEPS;
+      for (let iter = 0; iter < 28; iter++) {
+        let improved = false;
+        for (const cand of [phase - step / 2, phase + step / 2]) {
+          const sc = score(cand);
+          if (sc > best + 1e-12) { best = sc; phase = cand; improved = true; }
+        }
+        if (!improved) step /= 2;
+      }
+      phase = ((phase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    }
+
     const nodes = [];
-    let cursor = 0;
+    let cursor = phase;
     for (let k = 0; k < count; k++) {
       const gi = order[k];
+      const s = spans[k];
       const startSent = cursor;
-      const endSent = startSent + sent[k] * unit;
-      const startRecv = endSent + (sent[k] && recv[k] ? HALF_GAP : 0);
-      const endRecv = startRecv + recv[k] * unit;
+      const endSent = startSent + s.wSent;
+      const startRecv = endSent + s.hg;
+      const endRecv = startRecv + s.wRecv;
       nodes.push({
         gi, label: groups[gi], isOthers: buckets[gi].isOthers,
         isCte: markCte && !buckets[gi].isOthers && !isNationCurrent(groups[gi]),
         color: PALETTE[k % PALETTE.length],
         startSent, endSent, startRecv, endRecv, sent: sent[k], recv: recv[k],
       });
-      cursor = endRecv + GAP + (sent[k] && recv[k] ? 0 : HALF_GAP);
+      cursor = endRecv + gap + (s.hg ? 0 : halfGap);
     }
 
     const ribbons = [];
@@ -383,8 +562,12 @@
     }
 
     // Big ribbons first so small ones stay on top and remain hoverable.
+    // Petals likewise draw largest-span first (deepest arch behind), so a
+    // contained smaller petal renders cleanly on top of its container.
     const between = ribbons.filter((r) => !r.self).sort((a, b) => b.count - a.count);
-    const within = ribbons.filter((r) => r.self);
+    const within = ribbons
+      .filter((r) => r.self)
+      .sort((a, b) => (b.ta1 - b.sa0) - (a.ta1 - a.sa0));
 
     return { nodes, between, within, groups, matrix, ownCounts, collapsedCounts, hasOthers };
   }
@@ -478,13 +661,28 @@
   </div>
 
   {#if !model}
-    <p class="text-sm text-gray-500 dark:text-gray-400">
-      {#if !includeSelf && totals && totals.intra > 0 && totals.inter === 0}
-        Only transfers between a player's own nations in this range. Enable “Own-nation transfers” to show them.
-      {:else}
-        {words.empty}
-      {/if}
-    </p>
+    <div class="rounded-lg bg-white dark:bg-gray-800 shadow-sm p-2 sm:p-3">
+      <div
+        class="relative w-full max-w-[900px] mx-auto flex items-center justify-center"
+        style="aspect-ratio: {W} / {H}"
+      >
+        <p class="px-6 text-center text-sm text-gray-500 dark:text-gray-400">
+          {#if !includeSelf && totals && totals.intra > 0 && totals.inter === 0}
+            Only transfers between a player's own nations in this range. Enable “Own-nation transfers” to show them.
+          {:else}
+            {words.empty}
+          {/if}
+        </p>
+      </div>
+    </div>
+    <div class="mx-auto max-w-[900px] px-1 pt-2 text-xs text-gray-500 dark:text-gray-400">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+        <span>Between players: <strong class="font-semibold text-gray-700 dark:text-gray-200">{totals?.inter ?? 0}</strong> {words.many}</span>
+        {#if totals?.intra > 0}
+          <span>Own nations: <strong class="font-semibold text-gray-700 dark:text-gray-200">{totals.intra}</strong> {words.many}</span>
+        {/if}
+      </div>
+    </div>
   {:else}
     <div class="rounded-lg bg-white dark:bg-gray-800 shadow-sm p-2 sm:p-3">
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -516,6 +714,29 @@
             </pattern>
           </defs>
 
+          <!-- Own-nation petals first (behind the between-player ribbons,
+               so a dominant self-transfer can't mask real flows) -->
+          {#each model.within as r (r.key)}
+            {@const op = ribbonOpacity(r, focusGi, hoverRibbon)}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <path
+              d={r.petal.path}
+              fill={r.colorFrom}
+              fill-opacity={op}
+              stroke="currentColor"
+              stroke-width="1.2"
+              stroke-linejoin="round"
+              class="transition-[fill-opacity] duration-150"
+              on:mouseenter={() => (hoverRibbon = r)}
+              on:mouseleave={() => { if (hoverRibbon === r) hoverRibbon = null; }}
+            ></path>
+            {#if op > 0.8 && r.petal.roomy}
+              <text x={r.petal.lx} y={r.petal.ly} text-anchor="middle" dominant-baseline="central" font-size="11" font-weight="700" fill={inkOn(r.colorFrom)} class="font-sans select-none pointer-events-none tabular-nums">
+                {r.count}
+              </text>
+            {/if}
+          {/each}
+
           <!-- Between-player ribbons (stroke = card background for separation) -->
           {#each model.between as r (r.key)}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -530,27 +751,6 @@
               on:mouseenter={() => (hoverRibbon = r)}
               on:mouseleave={() => { if (hoverRibbon === r) hoverRibbon = null; }}
             ></path>
-          {/each}
-
-          <!-- Own-nation petals, drawn over the ribbons -->
-          {#each model.within as r (r.key)}
-            {@const op = ribbonOpacity(r, focusGi, hoverRibbon)}
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <path
-              d={r.petal.path}
-              fill={r.colorFrom}
-              fill-opacity={op}
-              stroke="currentColor"
-              stroke-width="1.2"
-              class="transition-[fill-opacity] duration-150"
-              on:mouseenter={() => (hoverRibbon = r)}
-              on:mouseleave={() => { if (hoverRibbon === r) hoverRibbon = null; }}
-            ></path>
-            {#if op > 0.8 && r.petal.roomy}
-              <text x={r.petal.lx} y={r.petal.ly} text-anchor="middle" dominant-baseline="central" font-size="11" font-weight="700" fill={inkOn(r.colorFrom)} class="font-sans select-none pointer-events-none tabular-nums">
-                {r.count}
-              </text>
-            {/if}
           {/each}
 
           <!-- Player arcs: solid = sent, hatched = received -->

@@ -1,5 +1,4 @@
 <script>
-  import { fly } from "svelte/transition";
   import { canonicalizeName, uncanonicalizeName, formatLargeNumber } from "./settingsUtils.js";
   import { RANGE_STEPS, isRangePresetEnabled } from "./tradePlotUtils.js";
   import {
@@ -12,6 +11,7 @@
   } from "./sheetFetch.js";
   import PuppetPopup from "./PuppetPopup.svelte";
   import CacheRefresh from "./CacheRefresh.svelte";
+  import Spinner from "./Spinner.svelte";
 
   import { settingsStore } from "./settingsStore.js";
   import { getAllNationLinks } from "./dataUtils.js";
@@ -81,10 +81,19 @@
   let linksPopupX = 0;
   let linksPopupY = 0;
   let linksCloseHandler = null;
+  let linksTrigger = null;
+
+  function handleLinksEscape(e) {
+    if (e.key === "Escape") {
+      closeLinksPopup();
+      linksTrigger?.focus?.();
+    }
+  }
 
   let popupEl = null;
 
   function openLinksPopup(e) {
+    linksTrigger = e.currentTarget;
     const rect = e.currentTarget.getBoundingClientRect();
     const popupWidth = masterLinks.length > 0 ? 256 : 128;
     let x = rect.left;
@@ -97,6 +106,7 @@
     linksCloseHandler = () => { closeLinksPopup(); };
     window.addEventListener("scroll", linksCloseHandler, true);
     window.addEventListener("resize", linksCloseHandler);
+    window.addEventListener("keydown", handleLinksEscape);
     setTimeout(() => {
       window.addEventListener("click", linksCloseHandler);
     }, 0);
@@ -107,6 +117,7 @@
     if (linksCloseHandler) {
       window.removeEventListener("scroll", linksCloseHandler, true);
       window.removeEventListener("resize", linksCloseHandler);
+      window.removeEventListener("keydown", handleLinksEscape);
       window.removeEventListener("click", linksCloseHandler);
       linksCloseHandler = null;
     }
@@ -124,8 +135,14 @@
     return listPuppets(nameToCheck).map((p) => uncanonicalizeName(p));
   })();
 
-  $: matchingNations = preview && dataReady && canonicalizedName.length > 2
-    ? searchNations(canonicalizedName).filter(n => n !== canonicalizedName)
+  let debouncedName = "";
+  let nameDebounceTimer = null;
+  $: {
+    clearTimeout(nameDebounceTimer);
+    nameDebounceTimer = setTimeout(() => { debouncedName = canonicalizedName; }, 100);
+  }
+  $: matchingNations = preview && dataReady && debouncedName.length > 2
+    ? searchNations(debouncedName).filter(n => n !== debouncedName)
     : [];
 </script>
 
@@ -136,21 +153,21 @@
       <div class="min-w-0">
         <div class="text-xl sm:text-2xl font-bold leading-snug sm:leading-tight break-words">
           {#if isCTE}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
-          {uncanonicalizeName(canonicalizedName)}
+          <a href="https://www.nationstates.net/nation={canonicalizedName}" target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name={uncanonicalizeName(canonicalizedName)} class="no-underline hover:underline text-inherit">{uncanonicalizeName(canonicalizedName)}</a>
         </div>
 
         {#if isPuppet}
           <div class="text-sm sm:text-base text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">
             Puppet of
             {#if isMasterCte}<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>{/if}
-            <strong class="text-gray-900 dark:text-gray-100">{uncanonicalizeName(canonicalizedMasterName)}</strong>
+            <a href="https://www.nationstates.net/nation={canonicalizedMasterName}" target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name={uncanonicalizeName(canonicalizedMasterName)} class="font-bold text-gray-900 dark:text-gray-100 no-underline hover:underline">{uncanonicalizeName(canonicalizedMasterName)}</a>
           </div>
         {/if}
       </div>
 
       <button
         on:click={openLinksPopup}
-        aria-label="Nation links"
+        aria-label={`Nation links for ${uncanonicalizeName(canonicalizedName)}`} aria-haspopup="menu" aria-expanded={showNationLinks}
         class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider mt-0.5"
       >
         ...
@@ -161,13 +178,13 @@
       <div class="mt-2.5 sm:mt-3 flex items-center justify-between gap-3">
         <span class="text-sm text-gray-600 dark:text-gray-400 tabular-nums min-w-0">
           {puppetTally !== activePuppetTally
-            ? `${activePuppetTally} active · ${puppetTally} puppets`
+            ? `${activePuppetTally} active, ${puppetTally} known puppets`
             : `${puppetTally} known puppets`}
         </span>
         <button
           on:click={togglePopup}
           aria-label="View puppets"
-          class="text-xs font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
+          class="text-sm font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
         >
           View All
         </button>
@@ -180,6 +197,7 @@
         <div class="flex flex-wrap gap-1.5">
           {#each matchingNations as name}
             <button
+              type="button"
               on:click={() => onSelect?.(name)}
               class="text-xs px-2.5 py-1 rounded-full bg-gray-100 dark:bg-gray-700 midnight:!bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 midnight:hover:!bg-gray-800 transition"
             >
@@ -187,6 +205,13 @@
             </button>
           {/each}
         </div>
+      </div>
+    {/if}
+
+    {#if loading}
+      <div class="mt-2.5 flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400" role="status">
+        <Spinner size="w-4 h-4" />
+        <span>Loading trade data…</span>
       </div>
     {/if}
     </div>
@@ -202,7 +227,7 @@
           {#if !isPuppet}
             <button
               on:click={openLinksPopup}
-              aria-label="Nation links"
+              aria-label={`Nation links for ${uncanonicalizeName(canonicalizedName)}`} aria-haspopup="menu" aria-expanded={showNationLinks}
               class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider ml-2 align-middle"
             >
               ...
@@ -221,7 +246,7 @@
                 </a>
                 <button
                   on:click={openLinksPopup}
-                  aria-label="Nation links"
+                  aria-label={`Nation links for ${uncanonicalizeName(canonicalizedMasterName)}`} aria-haspopup="menu" aria-expanded={showNationLinks}
                   class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider ml-2 align-middle"
                 >
                   ...
@@ -273,8 +298,8 @@
               <span class="px-3 py-1 rounded-full text-[11px] font-bold uppercase text-gray-500 dark:text-gray-400">{step.label}</span>
             {/each}
           </div>
-          <div class="text-sm text-gray-500 dark:text-gray-400 mt-auto inline-flex items-center gap-2">
-            <span class="size-3.5 rounded-full border-2 border-gray-300 dark:border-gray-600 border-t-gray-700 dark:border-t-gray-200 animate-spin" aria-hidden="true"></span>
+          <div class="text-sm text-gray-500 dark:text-gray-400 mt-auto inline-flex items-center gap-2" role="status">
+            <Spinner size="w-3.5 h-3.5" />
             Loading trade data…
           </div>
         {:else}
@@ -331,7 +356,7 @@
 
           <button
             on:click={openLinksPopup}
-            aria-label="Nation links"
+            aria-label={`Nation links for ${uncanonicalizeName(canonicalizedName)}`} aria-haspopup="menu" aria-expanded={showNationLinks}
             class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider mt-0.5"
           >
             ...
@@ -343,21 +368,21 @@
             {#if puppetTally > 0}
               <span class="text-sm text-gray-600 dark:text-gray-400 tabular-nums min-w-0">
                 {puppetTally !== activePuppetTally
-                  ? `${activePuppetTally} active · ${puppetTally} puppets`
+                  ? `${activePuppetTally} active, ${puppetTally} known puppets`
                   : `${puppetTally} known puppets`}
               </span>
               <button
                 on:click={togglePopup}
                 aria-label="View puppets"
-                class="text-xs font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
+                class="text-sm font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
               >
                 View All
               </button>
             {:else}
-              <span class="text-xs text-gray-500 dark:text-gray-400 min-w-0">No known puppet connections.</span>
+              <span class="text-sm text-gray-500 dark:text-gray-400 min-w-0">No known puppet connections.</span>
               <button
                 on:click={() => onReport?.()}
-                class="text-xs font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
+                class="text-sm font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
               >
                 Flag for review
               </button>
@@ -370,12 +395,12 @@
         <div class="mt-3">
           <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-full">
             {#if customZoom}
-              <button
-                type="button"
+              <span
+                aria-current="true"
                 class="shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow"
               >
                 Custom
-              </button>
+              </span>
               <span
                 class="w-px h-4 bg-gray-300 dark:bg-gray-600 mx-0.5 shrink-0"
                 aria-hidden="true"
@@ -386,7 +411,8 @@
               {@const active = !customZoom && rangePreset === step.id}
               <button
                 type="button"
-                disabled={!enabled}
+                disabled={loading || !enabled}
+                aria-pressed={active}
                 on:click={() => onSelectRange(step.id)}
                 class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase text-center transition-all {active
                   ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
@@ -408,7 +434,7 @@
               {#if showStepControls}
                 <button
                   type="button"
-                  disabled={!canStepOlder}
+                  disabled={loading || !canStepOlder}
                   on:click={() => onStepWindow(-1)}
                   aria-label="Older period"
                   title={canStepOlder ? "Older period" : "At oldest trades"}
@@ -429,7 +455,7 @@
               {#if showStepControls}
                 <button
                   type="button"
-                  disabled={!canStepNewer}
+                  disabled={loading || !canStepNewer}
                   on:click={() => onStepWindow(1)}
                   aria-label="Newer period"
                   title={canStepNewer ? "Newer period" : "At latest trades"}
@@ -453,6 +479,9 @@
               <span class="text-gray-300 dark:text-gray-600 select-none" aria-hidden="true">·</span>
             {/if}
 
+            {#if $settingsStore.sheetsLoading}
+              <span class="text-gray-400 dark:text-gray-500" role="status">Loading nation data…</span>
+            {/if}
             <CacheRefresh {cacheTime} {onRefresh} {loading} />
           </div>
         </div>
@@ -470,7 +499,7 @@
           {#if !isPuppet}
             <button
               on:click={openLinksPopup}
-              aria-label="Nation links"
+              aria-label={`Nation links for ${uncanonicalizeName(canonicalizedName)}`} aria-haspopup="menu" aria-expanded={showNationLinks}
               class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider ml-2 align-middle"
             >
               ...
@@ -489,7 +518,7 @@
                 </a>
                 <button
                   on:click={openLinksPopup}
-                  aria-label="Nation links"
+                  aria-label={`Nation links for ${uncanonicalizeName(canonicalizedMasterName)}`} aria-haspopup="menu" aria-expanded={showNationLinks}
                   class="text-sm font-bold px-2 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none leading-none tracking-wider ml-2 align-middle"
                 >
                   ...
@@ -516,7 +545,7 @@
                   <span class="text-sm text-gray-500 dark:text-gray-400">No known puppet connections.</span>
                   <button
                     on:click={() => onReport?.()}
-                    class="text-sm font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition focus:outline-none"
+                    class="text-sm font-medium px-3 py-1 rounded-full border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-gray-100 transition shrink-0 focus:outline-none"
                   >
                     Flag for review
                   </button>
@@ -536,15 +565,15 @@
                   {#if showStepControls}
                     <button
                       type="button"
-                      disabled={!canStepOlder}
+                      disabled={loading || !canStepOlder}
                       on:click={() => onStepWindow(-1)}
                       aria-label="Older period"
                       title={canStepOlder ? "Older period" : "At oldest trades"}
-                      class="w-6 h-6 inline-flex items-center justify-center rounded-full border transition shrink-0 focus:outline-none {canStepOlder
+                      class="w-7 h-7 inline-flex items-center justify-center rounded-full border transition shrink-0 focus:outline-none {canStepOlder
                         ? 'border-gray-300 dark:border-gray-600 midnight:!border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 midnight:hover:!bg-gray-900 hover:text-gray-900 dark:hover:text-white'
                         : 'border-gray-200 dark:border-gray-700/70 midnight:!border-gray-800 text-gray-300 dark:text-gray-600 opacity-45 cursor-not-allowed'}"
                     >
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5" aria-hidden="true">
                         <path d="M15 18l-6-6 6-6" />
                       </svg>
                     </button>
@@ -555,15 +584,15 @@
                   {#if showStepControls}
                     <button
                       type="button"
-                      disabled={!canStepNewer}
+                      disabled={loading || !canStepNewer}
                       on:click={() => onStepWindow(1)}
                       aria-label="Newer period"
                       title={canStepNewer ? "Newer period" : "At latest trades"}
-                      class="w-6 h-6 inline-flex items-center justify-center rounded-full border transition shrink-0 focus:outline-none {canStepNewer
+                      class="w-7 h-7 inline-flex items-center justify-center rounded-full border transition shrink-0 focus:outline-none {canStepNewer
                         ? 'border-gray-300 dark:border-gray-600 midnight:!border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 midnight:hover:!bg-gray-900 hover:text-gray-900 dark:hover:text-white'
                         : 'border-gray-200 dark:border-gray-700/70 midnight:!border-gray-800 text-gray-300 dark:text-gray-600 opacity-45 cursor-not-allowed'}"
                     >
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3.5 h-3.5" aria-hidden="true">
                         <path d="M9 18l6-6-6-6" />
                       </svg>
                     </button>
@@ -577,12 +606,12 @@
 
               <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-fit max-w-full">
                 {#if customZoom}
-                  <button
-                    type="button"
-                    class="px-3 py-1 rounded-full text-[11px] font-bold uppercase transition-all bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow"
+                  <span
+                    aria-current="true"
+                    class="px-3 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow"
                   >
                     Custom
-                  </button>
+                  </span>
                   <span
                     class="w-px h-3.5 bg-gray-300 dark:bg-gray-600 mx-0.5 shrink-0"
                     aria-hidden="true"
@@ -593,7 +622,8 @@
                   {@const active = !customZoom && rangePreset === step.id}
                   <button
                     type="button"
-                    disabled={!enabled}
+                    disabled={loading || !enabled}
+                    aria-pressed={active}
                     on:click={() => onSelectRange(step.id)}
                     class="px-3 py-1 rounded-full text-[11px] font-bold uppercase transition-all {active
                       ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
@@ -610,8 +640,10 @@
 
           <div
             class="mt-auto text-right"
-            in:fly={{ x: 10, duration: 300, delay: 100 }}
           >
+            {#if $settingsStore.sheetsLoading}
+              <span class="block mb-1 text-xs text-gray-400 dark:text-gray-500" role="status">Loading nation data…</span>
+            {/if}
             <CacheRefresh {cacheTime} {onRefresh} {loading} />
           </div>
         </div>
@@ -631,6 +663,8 @@
 
 {#if showNationLinks}
   <div
+    role="menu"
+    aria-label={`Links for ${popupNationName}`}
     class="fixed z-[9999] bg-white dark:bg-gray-800 midnight:!bg-black border border-gray-200 dark:border-gray-700 midnight:!border-gray-800 rounded-md shadow-xl py-1 text-xs overflow-hidden"
     style="left: {linksPopupX}px; top: {linksPopupY}px;"
     on:mouseleave={closeLinksPopup}
@@ -642,8 +676,9 @@
         {#each nationLinks as link}
           <button
             on:click={() => { if (link.url) window.open(link.url, "_blank"); closeLinksPopup(); }}
-            class="w-full text-left px-2 py-0.5 text-gray-700 dark:text-gray-200 midnight:!text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-700 midnight:hover:!bg-[#0f1115] transition-colors truncate"
+            class="w-full text-left px-2 py-1.5 min-h-6 text-gray-700 dark:text-gray-200 midnight:!text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-700 midnight:hover:!bg-[#0f1115] transition-colors truncate"
             disabled={!link.url}
+            role="menuitem"
             title={link.url || "No custom URL configured"}
           >
             {link.label}
@@ -656,8 +691,9 @@
           {#each masterLinks as link}
             <button
               on:click={() => { if (link.url) window.open(link.url, "_blank"); closeLinksPopup(); }}
-              class="w-full text-left px-2 py-0.5 text-gray-700 dark:text-gray-200 midnight:!text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-700 midnight:hover:!bg-[#0f1115] transition-colors truncate"
+              class="w-full text-left px-2 py-1.5 min-h-6 text-gray-700 dark:text-gray-200 midnight:!text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-700 midnight:hover:!bg-[#0f1115] transition-colors truncate"
               disabled={!link.url}
+            role="menuitem"
               title={link.url || "No custom URL configured"}
             >
               {link.label}

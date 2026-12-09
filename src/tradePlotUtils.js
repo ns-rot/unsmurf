@@ -1386,22 +1386,64 @@ export function aggregatePanelData(sidePrepared, options = {}) {
   };
 }
 
+// Bucket counts at which the absolute radius curves below saturate. For
+// giant traders most buckets exceed these, so every dot pinned at max
+// radius and the plot dissolved into an overlapping blob. Passing a
+// reference count (the largest bucket in view) rescales the curve so the
+// biggest bucket still reaches max radius but typical buckets shrink
+// proportionally — small traders (ref <= cap) are completely unchanged.
+const DOT_CAP_COUNT = Math.pow((DOT_RADIUS_MAX - DOT_RADIUS_MIN) / 2.1 + 1, 1 / 0.36);
+const GIFT_DOT_CAP_COUNT = Math.pow((GIFT_DOT_RADIUS_MAX - DOT_RADIUS_MIN) / 1.8 + 1, 1 / 0.36);
+
+function dotRadiusScale(refCount, capCount) {
+  const ref = Number.isFinite(refCount) ? refCount : 0;
+  return ref > capCount ? ref / capCount : 1;
+}
+
+/** Largest bucket count across the given bucket lists (0 when none). */
+export function maxBucketCount(...lists) {
+  let max = 0;
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const b of list) {
+      const c = b?.count;
+      if (Number.isFinite(c) && c > max) max = c;
+    }
+  }
+  return max;
+}
+
+/** Legend sample counts that track the dynamic dot scale. */
+export function dotLegendCounts(refCount) {
+  const ref = Number.isFinite(refCount) ? Math.floor(refCount) : 0;
+  if (ref <= 100) return [1, 10, 100];
+  return [...new Set([1, Math.max(10, Math.round(ref / 10)), ref])];
+}
+
 /**
- * Perceptual radius curve `[2.0, 17.5]` px (`r = 2 + 2.1 * (n^0.36 - 1)`).
+ * Perceptual radius curve `[2.0, 17.5]` px (`r = 2 + 2.1 * (n^0.36 - 1)`),
+ * optionally rescaled by `refCount` (largest bucket in view) so giant
+ * traders don't saturate every dot at max radius.
  * @param {number} count
+ * @param {number} [refCount]
  */
-export function computeDotRadius(count) {
+export function computeDotRadius(count, refCount = 0) {
   if (!Number.isFinite(count) || count <= 1) return DOT_RADIUS_MIN;
-  return Math.min(DOT_RADIUS_MAX, DOT_RADIUS_MIN + 2.1 * (Math.pow(count, 0.36) - 1));
+  if (Number.isFinite(refCount) && refCount > DOT_CAP_COUNT && count >= refCount) return DOT_RADIUS_MAX;
+  const scaled = count / dotRadiusScale(refCount, DOT_CAP_COUNT);
+  return Math.min(DOT_RADIUS_MAX, DOT_RADIUS_MIN + 2.1 * (Math.pow(scaled, 0.36) - 1));
 }
 
 /**
  * Gift strip radius `[2.0, 13.5]` px so bubbles remain compact inside the Gifts strip.
  * @param {number} count
+ * @param {number} [refCount]
  */
-export function computeGiftDotRadius(count) {
+export function computeGiftDotRadius(count, refCount = 0) {
   if (!Number.isFinite(count) || count <= 1) return DOT_RADIUS_MIN;
-  return Math.min(GIFT_DOT_RADIUS_MAX, DOT_RADIUS_MIN + 1.8 * (Math.pow(count, 0.36) - 1));
+  if (Number.isFinite(refCount) && refCount > GIFT_DOT_CAP_COUNT && count >= refCount) return GIFT_DOT_RADIUS_MAX;
+  const scaled = count / dotRadiusScale(refCount, GIFT_DOT_CAP_COUNT);
+  return Math.min(GIFT_DOT_RADIUS_MAX, DOT_RADIUS_MIN + 1.8 * (Math.pow(scaled, 0.36) - 1));
 }
 
 /**
@@ -1435,12 +1477,100 @@ export function computeBankDotAlpha(bankValue, maxBank = 0) {
  * @param {boolean} isDark
  * @param {boolean} isMidnight
  */
-export function computeDotAlpha(count, isDark, isMidnight) {
+export function computeDotAlpha(count, isDark, isMidnight, refCount = 0) {
   const base = isMidnight ? 0.44 : isDark ? 0.4 : 0.36;
   const maxA = isMidnight ? 0.96 : 0.92;
   if (!Number.isFinite(count) || count <= 1) return base;
-  const t = Math.min(1, Math.log10(count) / 2.5);
+  // Denominator tracks the largest bucket in view (floor 10^2.5 ≈ 316 keeps
+  // the historical curve for small traders) so giant plots don't saturate
+  // every dot to full opacity either.
+  const denom = Math.max(2.5, Number.isFinite(refCount) && refCount > 0 ? Math.log10(refCount) : 0);
+  const t = Number.isFinite(refCount) && refCount > 10 ** 2.5 && count >= refCount ? 1 : Math.min(1, Math.log10(count) / denom);
   return base + (maxA - base) * t;
+}
+
+/**
+ * Weighted circular-arrangement cost of a chord node order: sum over pairs
+ * of flow weight × circular index distance. Minimising this clusters
+ * strongly-connected nodes adjacently, which reduces ribbon length and
+ * crossings (exact circular-arrangement is NP-hard, but diagrams here cap
+ * at 10 buckets, so hill-climbing from the ranked order is ample).
+ * `weightOf(a, b)` returns the symmetric external flow between nodes.
+ */
+export function chordOrderCost(order, weightOf) {
+  const n = order.length;
+  if (n < 2) return 0;
+  let cost = 0;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const w = weightOf(order[i], order[j]) || 0;
+      if (!w) continue;
+      const d = Math.min(j - i, n - (j - i));
+      cost += w * d;
+    }
+  }
+  return cost;
+}
+
+/**
+ * Reorder chord nodes (best swap, then best relocation, repeated) to
+ * minimise `chordOrderCost`. The first node stays anchored (keeps the
+ * largest node at the top with palette slot 0 by default).
+ */
+export function optimizeChordOrder(order, weightOf, { anchorFirst = true } = {}) {
+  const n = order.length;
+  if (n < 3) return [...order];
+  let best = [...order];
+  let bestCost = chordOrderCost(best, weightOf);
+  const movable = [];
+  for (let i = anchorFirst ? 1 : 0; i < n; i++) movable.push(i);
+
+  let improved = true;
+  let passes = 0;
+  while (improved && passes++ < 24) {
+    improved = false;
+    // Best pairwise swap.
+    let bestCand = null;
+    let bestCandCost = bestCost;
+    for (const i of movable) {
+      for (const j of movable) {
+        if (j <= i) continue;
+        const cand = [...best];
+        [cand[i], cand[j]] = [cand[j], cand[i]];
+        const c = chordOrderCost(cand, weightOf);
+        if (c < bestCandCost - 1e-9) {
+          bestCand = cand;
+          bestCandCost = c;
+        }
+      }
+    }
+    if (bestCand) {
+      best = bestCand;
+      bestCost = bestCandCost;
+      improved = true;
+      continue;
+    }
+    // Best single relocation (remove at i, insert at j).
+    for (const i of movable) {
+      for (const j of movable) {
+        if (j === i) continue;
+        const cand = [...best];
+        const [moved] = cand.splice(i, 1);
+        cand.splice(j, 0, moved);
+        const c = chordOrderCost(cand, weightOf);
+        if (c < bestCandCost - 1e-9) {
+          bestCand = cand;
+          bestCandCost = c;
+        }
+      }
+    }
+    if (bestCand) {
+      best = bestCand;
+      bestCost = bestCandCost;
+      improved = true;
+    }
+  }
+  return best;
 }
 
 /**
@@ -1640,7 +1770,7 @@ function medianOf(values) {
  *   point is prepended there so the flat segment begins at launch
  * @returns {Array<{ timeCenter: number, avgPrice: number, count: number }>}
  */
-export function buildRollingAverage(records, windowTrades = 24, maxPoints = 240, extendToTs = null, seasonLaunchTs = null) {
+function computeRollingAverage(records, windowTrades = 24, maxPoints = 240, extendToTs = null, seasonLaunchTs = null) {
   if (!Array.isArray(records) || records.length === 0) return [];
   const pts = [];
   for (let i = 0; i < records.length; i++) {
@@ -1737,6 +1867,25 @@ export function buildRollingAverage(records, windowTrades = 24, maxPoints = 240,
     }
   }
   return out;
+}
+
+// Memoized by records-array identity + params: CardView recomputes this on
+// every reactive flush that touches `trades`, and the sort+median work is
+// the expensive part at giant scale. Returned arrays are treated read-only
+// by consumers.
+const rollingAverageCache = new WeakMap();
+export function buildRollingAverage(records, windowTrades = 24, maxPoints = 240, extendToTs = null, seasonLaunchTs = null) {
+  if (!Array.isArray(records) || records.length === 0) return [];
+  let byKey = rollingAverageCache.get(records);
+  if (!byKey) {
+    byKey = new Map();
+    rollingAverageCache.set(records, byKey);
+  }
+  const key = `${windowTrades}|${maxPoints}|${extendToTs}|${seasonLaunchTs}`;
+  if (byKey.has(key)) return byKey.get(key);
+  const result = computeRollingAverage(records, windowTrades, maxPoints, extendToTs, seasonLaunchTs);
+  byKey.set(key, result);
+  return result;
 }
 
 /**
@@ -2294,16 +2443,16 @@ export function findHoveredBucket(buckets, px, py, hitPadding = 6) {
     const b = buckets[i];
     const dx = px - b.sx;
     const dy = py - b.sy;
-    const dist = Math.hypot(dx, dy);
+    const distSq = dx * dx + dy * dy;
 
-    if (dist <= b.sr) {
-      if (dist < bestInsideDist) {
-        bestInsideDist = dist;
+    if (distSq <= b.sr * b.sr) {
+      if (distSq < bestInsideDist) {
+        bestInsideDist = distSq;
         bestInside = b;
       }
-    } else if (dist <= b.sr + hitPadding) {
-      if (dist < bestPaddedDist) {
-        bestPaddedDist = dist;
+    } else if (distSq <= (b.sr + hitPadding) * (b.sr + hitPadding)) {
+      if (distSq < bestPaddedDist) {
+        bestPaddedDist = distSq;
         bestPadded = b;
       }
     }

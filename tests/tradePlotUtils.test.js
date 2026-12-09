@@ -19,6 +19,10 @@ import {
   aggregatePanelData,
   computeDotRadius,
   computeGiftDotRadius,
+  maxBucketCount,
+  dotLegendCounts,
+  chordOrderCost,
+  optimizeChordOrder,
   computeBankDotRadius,
   computeBankDotAlpha,
   computeDotAlpha,
@@ -803,6 +807,48 @@ test("dot radius and alpha helpers stay within bounds and scale monotonically", 
   assert.ok(computeBankDotAlpha(30, 2500) < computeBankDotAlpha(2500, 2500));
   assert.equal(computeBankDotAlpha(2500, 2500), 0.94);
   assert.ok(computeDotAlpha(1, false, false) < computeDotAlpha(100, false, false));
+});
+
+test("dot radius scales down on giant traders relative to the largest bucket", () => {
+  // Unscaled (small trader) behavior is unchanged.
+  assert.equal(computeDotRadius(5000), 17.5);
+  assert.equal(computeDotRadius(100, 100), computeDotRadius(100));
+  // With a 5000-trade largest bucket, mid-size buckets shrink well below cap.
+  assert.equal(computeDotRadius(5000, 5000), 17.5);
+  assert.ok(computeDotRadius(370, 5000) < computeDotRadius(370), "370-count bucket must shrink under giant scaling");
+  assert.ok(computeDotRadius(370, 5000) < 17.5);
+  assert.ok(computeGiftDotRadius(5000, 5000) <= 13.5);
+  assert.ok(computeGiftDotRadius(260, 5000) < computeGiftDotRadius(260));
+  // Alpha also desaturates for mid buckets on giants.
+  assert.ok(computeDotAlpha(100, false, false, 5000) < computeDotAlpha(100, false, false));
+  assert.equal(computeDotAlpha(5000, false, false, 5000), computeDotAlpha(5000, false, false));
+  // Helpers.
+  assert.equal(maxBucketCount([{ count: 3 }, { count: 9 }], null, [{ count: 5 }]), 9);
+  assert.equal(maxBucketCount(), 0);
+  assert.deepEqual(dotLegendCounts(50), [1, 10, 100]);
+  assert.deepEqual(dotLegendCounts(200000), [1, 20000, 200000]);
+  assert.deepEqual(dotLegendCounts(120), [1, 12, 120]);
+});
+
+test("optimizeChordOrder clusters connected nodes and anchors the first", () => {
+  // Two heavy clusters {0,1} and {2,3}, light cross-links of 1.
+  const W = {
+    "0-1": 50, "2-3": 50,
+    "0-2": 1, "0-3": 1, "1-2": 1, "1-3": 1,
+  };
+  const weightOf = (a, b) => W[`${Math.min(a, b)}-${Math.max(a, b)}`] || 0;
+  const interleaved = [0, 2, 1, 3];
+  const before = chordOrderCost(interleaved, weightOf);
+  const optimized = optimizeChordOrder(interleaved, weightOf);
+  assert.equal(optimized[0], 0, "largest node stays anchored at top");
+  assert.ok(chordOrderCost(optimized, weightOf) < before, `cost ${before} -> ${chordOrderCost(optimized, weightOf)}`);
+  const pos = Object.fromEntries(optimized.map((g, i) => [g, i]));
+  assert.equal(Math.abs(pos[0] - pos[1]), 1, "cluster {0,1} adjacent");
+  assert.equal(Math.abs(pos[2] - pos[3]), 1, "cluster {2,3} adjacent");
+  // Already-optimal order is stable; tiny inputs pass through.
+  assert.deepEqual(optimizeChordOrder([0, 1, 2, 3], weightOf), [0, 1, 2, 3]);
+  assert.deepEqual(optimizeChordOrder([7, 9], weightOf), [7, 9]);
+  assert.equal(chordOrderCost([], weightOf), 0);
 });
 
 test("createPaidYScale and findHoveredBucket handle edge cases and largest-first overlap", () => {

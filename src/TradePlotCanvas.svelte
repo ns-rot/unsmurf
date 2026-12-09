@@ -42,6 +42,7 @@
   export let sharedMaxVolume = 0;
   export let sharedMaxValue = 0;
   export let sharedMaxBank = 0;
+  export let dotReferenceCount = 0;
   export let palette = null;
   export let isDark = false;
   export let isMidnight = false;
@@ -143,7 +144,7 @@
       const b = paidBuckets[i];
       b.sx = displayXScale.toX(b.timeCenter);
       b.sy = paidYScale.toY(b.plotPrice);
-      b.sr = computeDotRadius(b.count);
+      b.sr = computeDotRadius(b.count, dotReferenceCount);
     }
     return paidBuckets;
   })();
@@ -153,7 +154,7 @@
       const b = giftBuckets[i];
       b.sx = displayXScale.toX(b.timeCenter);
       b.sy = giftCenterY - ((b.rarityIdx - 2.5) / 2.5) * 7;
-      b.sr = computeGiftDotRadius(b.count);
+      b.sr = computeGiftDotRadius(b.count, dotReferenceCount);
     }
     return giftBuckets;
   })();
@@ -274,7 +275,7 @@
       ctx.fillStyle = pal.colors[b.rarity];
     }
 
-    ctx.globalAlpha = computeDotAlpha(b.count, dark, midnight);
+    ctx.globalAlpha = computeDotAlpha(b.count, dark, midnight, dotReferenceCount);
     ctx.fill();
     ctx.globalAlpha = 1;
 
@@ -542,24 +543,30 @@
   }
 
   function findHitAcrossStrips(x, y, hitPadding) {
+    const tried = new Set();
+    const tryList = (list) => {
+      if (!list || tried.has(list)) return null;
+      tried.add(list);
+      return findHoveredBucket(list, x, y, hitPadding);
+    };
     if (showBankStrip && y >= bankTop - 4) {
-      const hit = findHoveredBucket(projectedBank, x, y, hitPadding);
+      const hit = tryList(projectedBank);
       if (hit) return hit;
     }
     if (showGiftsStrip && y >= giftTop - 4 && y <= giftBottom + 4) {
-      const hit = findHoveredBucket(projectedGifts, x, y, hitPadding);
+      const hit = tryList(projectedGifts);
       if (hit) return hit;
     }
     if (showPaidArea && y <= paidBottom + 8) {
-      const hit = findHoveredBucket(projectedPaid, x, y, hitPadding);
+      const hit = tryList(projectedPaid);
       if (hit) return hit;
     }
     if (showGiftsStrip) {
-      const hit = findHoveredBucket(projectedGifts, x, y, hitPadding);
+      const hit = tryList(projectedGifts);
       if (hit) return hit;
     }
     if (showBankStrip) {
-      const hit = findHoveredBucket(projectedBank, x, y, hitPadding);
+      const hit = tryList(projectedBank);
       if (hit) return hit;
     }
     return null;
@@ -600,9 +607,23 @@
     attachWindowDragListeners();
   }
 
+  let hoverRafId = null;
+  let pendingHoverCoords = null;
+
   function handleCanvasMouseMove(e) {
     if (isDragging) return;
-    const { x, y } = getCanvasCoords(e.clientX, e.clientY);
+    pendingHoverCoords = { x: e.clientX, y: e.clientY };
+    if (hoverRafId != null) return;
+    hoverRafId = requestAnimationFrame(() => {
+      hoverRafId = null;
+      const pending = pendingHoverCoords;
+      pendingHoverCoords = null;
+      if (pending && !isDragging) processHover(pending.x, pending.y);
+    });
+  }
+
+  function processHover(clientX, clientY) {
+    const { x, y } = getCanvasCoords(clientX, clientY);
     if (x < plotLeft - 6 || x > plotRight + 6 || y < paidTop - 8 || y > lowestBottom + 8) {
       if (hoveredBucket || hoveredSeriesPoint) {
         hoveredBucket = null;
@@ -613,8 +634,8 @@
 
     const hit = findHitAcrossStrips(x, y, 6);
     if (hit) {
-      hoveredBucket = hit;
-      hoveredSeriesPoint = null;
+      if (hit !== hoveredBucket) hoveredBucket = hit;
+      if (hoveredSeriesPoint) hoveredSeriesPoint = null;
     } else {
       hoveredBucket = null;
       const ts = xScale.fromX(x);
@@ -626,7 +647,7 @@
         // the first bucket): still show the rolling average there.
         point = { timeStart: ts, timeEnd: ts, volume: 0, value: 0, period: "1d" };
       }
-      hoveredSeriesPoint = point;
+      if (point !== hoveredSeriesPoint) hoveredSeriesPoint = point;
       hoveredCursorX = x;
       hoveredCursorY = y;
     }
@@ -997,6 +1018,7 @@
 
   onDestroy(() => {
     detachWindowDragListeners();
+    if (hoverRafId != null) cancelAnimationFrame(hoverRafId);
   });
 </script>
 

@@ -329,7 +329,10 @@ export function resolveBucketAdapter(namespace, options = {}) {
 // keys cannot collide with dataset keys.
 const SEGMENT_SEP = String.fromCharCode(0);
 function segmentKeyFor(baseKey, seq) {
-  return `${baseKey}${SEGMENT_SEP}seg${SEGMENT_SEP}${seq}`;
+  // Random suffix (seq kept for signature compat): two tabs appending
+  // segments concurrently must never collide on the same record key.
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${baseKey}${SEGMENT_SEP}seg${SEGMENT_SEP}${seq}-${rand}`;
 }
 
 export function createTradeBucket({
@@ -348,8 +351,17 @@ export function createTradeBucket({
 } = {}) {
   const store = adapter || resolveBucketAdapter(namespace, { indexedDBImpl, envSuffix });
   const memory = new Map(); // key -> decoded entry (session tier)
-  const inflight = new Map(); // key -> Promise<revalidation result>
+  const inflight = new Map(); // key -> { promise, mode, marginDays }
+  let cacheGeneration = 0; // bumped by clear(); in-flight persists check it
   let api = null; // assigned at construction; used for global-budget exclusion
+
+  function enforceMemoryCap(excludeKey = null) {
+    while (memory.size > 64) {
+      const oldest = memory.keys().next().value;
+      if (oldest === excludeKey || oldest === undefined) break;
+      memory.delete(oldest);
+    }
+  }
 
   async function readRecord(key) {
     try {
@@ -412,7 +424,10 @@ export function createTradeBucket({
     const record = await readRecord(key);
     if (!record) return null;
     const entry = await decodeEntry(key, record);
-    if (entry) memory.set(key, entry);
+    if (entry) {
+      memory.set(key, entry);
+      enforceMemoryCap(key);
+    }
     return entry;
   }
 
@@ -468,7 +483,7 @@ export function createTradeBucket({
     return trimTo(budgetBytes, { excludeKey });
   }
 
-  async function persist(key, trades, { fetchedAt, lastFullSyncAt }) {
+  async function persist(key, trades, { fetchedAt, lastFullSyncAt, expectedGen = null }) {
     const previous = memory.get(key);
     let previousSegmentKeys = previous?.segmentKeys || previous?.raw?.segmentKeys || [];
     if (!previous) {
@@ -506,10 +521,14 @@ export function createTradeBucket({
       segmentBytes: 0,
       nextSegSeq: 1,
     };
+    // A clear() during the fetch/compress above must not be undone by
+    // this persist resurrecting the entry in memory or storage.
+    if (expectedGen !== null && expectedGen !== cacheGeneration) return false;
     // The session memory tier always holds the entry, even when it cannot
     // be persisted (oversize or storage failure) — degradation is to
     // "cache lasts until reload", never to "refetch every lookup".
     memory.set(key, entry);
+    enforceMemoryCap(key);
     if (sizeBytes > budgetBytes) return false;
 
     try {
@@ -526,6 +545,11 @@ export function createTradeBucket({
         return false;
       }
     }
+    if (expectedGen !== null && expectedGen !== cacheGeneration) {
+      if (memory.get(key) === entry) memory.delete(key);
+      await store.delete(key).catch(() => {});
+      return false;
+    }
     entry.persisted = true;
     // The new base supersedes any previous segments for this dataset.
     for (const segKey of previousSegmentKeys) {
@@ -541,12 +565,13 @@ export function createTradeBucket({
   // whole rewrite when the base was never persisted or storage misbehaves,
   // and compacts (whole rewrite + segment deletion) once segments pile up:
   // more than 8 segments, or segment bytes over 25% of the base / 512 KB.
-  async function persistSegment(key, entry, additions, mergedTrades, { fetchedAt, lastFullSyncAt }) {
+  async function persistSegment(key, entry, additions, mergedTrades, { fetchedAt, lastFullSyncAt, expectedGen = null }) {
     if (!entry?.persisted || !entry.raw) {
-      return persist(key, mergedTrades, { fetchedAt, lastFullSyncAt });
+      return persist(key, mergedTrades, { fetchedAt, lastFullSyncAt, expectedGen });
     }
     const { codec, bytes } = await compressBytes(new TextEncoder().encode(JSON.stringify(additions)));
-    const seq = entry.nextSegSeq ?? ((entry.segmentKeys?.length || 0) + 1);
+    if (expectedGen !== null && expectedGen !== cacheGeneration) return false;
+    const seq = Date.now();
     const segKey = segmentKeyFor(key, seq);
     const segRecord = {
       key: segKey,
@@ -571,19 +596,27 @@ export function createTradeBucket({
       try {
         await store.set(segKey, segRecord);
       } catch {
-        return persist(key, mergedTrades, { fetchedAt, lastFullSyncAt });
+        return persist(key, mergedTrades, { fetchedAt, lastFullSyncAt, expectedGen });
       }
     }
-    entry.raw.segmentKeys = [...(entry.raw.segmentKeys || []), segKey];
+    if (expectedGen !== null && expectedGen !== cacheGeneration) {
+      await store.delete(segKey).catch(() => {});
+      return false;
+    }
+    // Union with the freshest base index: another tab may have appended
+    // its own segment since our entry was loaded — overwriting its
+    // segmentKeys list would orphan (lose) that tab's additions.
+    const freshBase = await readRecord(key).catch(() => null);
+    entry.raw.segmentKeys = [...new Set([...(freshBase?.segmentKeys || []), segKey])];
     entry.raw.nextSegSeq = seq + 1;
     entry.raw.fetchedAt = fetchedAt;
     entry.raw.lastUsedAt = fetchedAt;
-    entry.raw.watermark = watermarkOf(mergedTrades);
-    entry.raw.count = mergedTrades.length;
+    entry.raw.watermark = Math.max(freshBase?.watermark || 0, watermarkOf(mergedTrades));
+    entry.raw.count = Math.max(freshBase?.count || 0, mergedTrades.length);
     try {
       await store.set(key, entry.raw);
     } catch {
-      return persist(key, mergedTrades, { fetchedAt, lastFullSyncAt });
+      return persist(key, mergedTrades, { fetchedAt, lastFullSyncAt, expectedGen });
     }
     entry.trades = mergedTrades;
     entry.fetchedAt = fetchedAt;
@@ -603,7 +636,7 @@ export function createTradeBucket({
       entry.segmentBytes > 512 * 1024 ||
       (baseBytes > 0 && entry.segmentBytes > baseBytes * 0.25)
     ) {
-      await persist(key, mergedTrades, { fetchedAt, lastFullSyncAt });
+      await persist(key, mergedTrades, { fetchedAt, lastFullSyncAt, expectedGen });
     }
     return true;
   }
@@ -618,7 +651,25 @@ export function createTradeBucket({
   }
 
   function revalidate(key, entry, { loadFull, loadDelta, forceFull = false, ignoreFullDue = false, marginDays = null }) {
-    if (inflight.has(key)) return inflight.get(key);
+    const mode = forceFull ? "full" : marginDays != null ? "delta-manual" : "delta-auto";
+    const existing = inflight.get(key);
+    if (existing) {
+      // Join only if the in-flight run is at least as strong as requested:
+      // full satisfies everything; a manual delta needs full or a manual
+      // delta with >= margin; otherwise chain a fresh run after it settles
+      // (previously a manual refresh silently joined a background delta).
+      const satisfied =
+        mode === "delta-auto" ||
+        (mode === "delta-manual" &&
+          (existing.mode === "full" ||
+            (existing.mode === "delta-manual" && (existing.marginDays ?? 0) >= (marginDays ?? 0)))) ||
+        (mode === "full" && existing.mode === "full");
+      if (satisfied) return existing.promise;
+      return existing.promise
+        .catch(() => {})
+        .then(() => revalidate(key, entry, { loadFull, loadDelta, forceFull, ignoreFullDue, marginDays }));
+    }
+    const gen = cacheGeneration;
     const promise = (async () => {
       const ts = now();
       const needsFull =
@@ -631,7 +682,7 @@ export function createTradeBucket({
       if (needsFull) {
         const trades = await loadFull();
         if (!isValidTrades(trades)) throw new TypeError("full trade fetch did not return an array");
-        await persist(key, trades, { fetchedAt: ts, lastFullSyncAt: ts });
+        await persist(key, trades, { fetchedAt: ts, lastFullSyncAt: ts, expectedGen: gen });
         return {
           value: trades,
           fetchedAt: ts,
@@ -649,8 +700,9 @@ export function createTradeBucket({
         await persistSegment(key, entry, addedTrades(entry.trades, delta), merged, {
           fetchedAt: ts,
           lastFullSyncAt: entry.lastFullSyncAt,
+          expectedGen: gen,
         });
-      } else {
+      } else if (gen === cacheGeneration) {
         await updateFetchedAt(entry, ts);
       }
       return {
@@ -661,8 +713,11 @@ export function createTradeBucket({
         changed,
       };
     })();
-    inflight.set(key, promise);
-    const settle = () => inflight.delete(key);
+    const record = { promise, mode, marginDays };
+    inflight.set(key, record);
+    const settle = () => {
+      if (inflight.get(key) === record) inflight.delete(key);
+    };
     promise.then(settle, settle);
     return promise;
   }
@@ -774,6 +829,7 @@ export function createTradeBucket({
       return entry ? { value: entry.trades, fetchedAt: entry.fetchedAt, watermark: entry.watermark, count: entry.count } : null;
     },
     async clear() {
+      cacheGeneration++;
       memory.clear();
       inflight.clear();
       await store.clear().catch(() => {});
@@ -894,8 +950,12 @@ export function clearLegacyTradeLocalStorage(storage) {
   let removed = 0;
   try {
     for (const key of Object.keys(storage)) {
-      if (key.startsWith("unsmurf_cache_") || key.startsWith("beta_unsmurf_cache_")) {
-        storage.removeItem(key);
+      // Object.keys yields physical keys; on beta the patched removeItem
+      // prepends beta_ again, so strip one prefix to get the logical key
+      // and remove that (see Config.clearLocalStorageKeys).
+      const logical = key.startsWith("beta_") ? key.slice(5) : key;
+      if (logical.startsWith("unsmurf_cache_")) {
+        storage.removeItem(logical);
         removed++;
       }
     }

@@ -12,6 +12,8 @@ globalThis.localStorage = {
 globalThis.window = { matchMedia: () => ({ matches: false }) };
 const {
   buildGiftFlow,
+  fetchData,
+  fetchCardData,
   makeTradeRow,
   makeGiftRow,
   makeTradeRows,
@@ -113,4 +115,68 @@ test("buildGiftFlow: giant distinct-partner set stays sparse and fast (regressio
   assert.equal(flow.edges.length, N);
   assert.equal(flow.totals.total, N);
   assert.equal(flow.intraTotal, 0);
+});
+
+test("fetchData/fetchCardData: Maki zero-result 500 is an empty result, other 500s are errors", async () => {
+  const originalFetch = globalThis.fetch;
+  const emptyBody = JSON.stringify({ error: "Cannot read properties of undefined (reading 'count')" });
+  try {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return { ok: false, status: 500, text: async () => emptyBody };
+    };
+    const empty = await fetchData("buyer", "empty_nation_alpha");
+    assert.deepEqual(empty.trades, []);
+    assert.equal(empty.error, null);
+    assert.equal(typeof empty.cacheTime, "number");
+
+    const again = await fetchData("buyer", "empty_nation_alpha");
+    assert.equal(again.source, "cache-fresh", "empty result is persisted, not refetched every time");
+    assert.equal(calls, 1);
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 500,
+      text: async () => JSON.stringify({ error: "database exploded" }),
+    });
+    const failed = await fetchData("buyer", "empty_nation_beta");
+    assert.deepEqual(failed.trades, []);
+    assert.equal(failed.cacheTime, null);
+    assert.ok(failed.error instanceof Error, "unrelated 500 still surfaces as an error");
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 500,
+      text: async () => emptyBody,
+    });
+    const cardEmpty = await fetchCardData("999999998", "4");
+    assert.deepEqual(cardEmpty.trades, []);
+    assert.equal(cardEmpty.error, null);
+    assert.equal(typeof cardEmpty.cacheTime, "number");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("fetchCardData: full fetch bounds sincetime to season start (minus buffer); unknown seasons unbound", async () => {
+  const originalFetch = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return { ok: true, status: 200, json: async () => ({ trades: [] }), text: async () => '{"trades":[]}' };
+  };
+  try {
+    await fetchCardData("777000001", "4");
+    assert.equal(urls.length, 1);
+    // Season 4 release 2024-12-30 minus 7d buffer = 2024-12-23.
+    assert.ok(urls[0].includes("sincetime=2024-12-23"), urls[0]);
+
+    urls.length = 0;
+    await fetchCardData("777000002", "99");
+    assert.equal(urls.length, 1);
+    assert.ok(!urls[0].includes("sincetime="), `unknown season must not be bounded: ${urls[0]}`);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

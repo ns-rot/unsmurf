@@ -33,7 +33,7 @@
         on:click={onRefresh}
         aria-label="Refresh cached data"
         title={`Cached ${fullDateTime} — Refresh (fetches new trades since last sync)`}
-        class="inline-flex items-center gap-1 hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-60 disabled:cursor-wait transition focus:outline-none whitespace-nowrap"
+        class="inline-flex items-center gap-1 py-1 -my-1 hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-60 disabled:cursor-wait transition focus:outline-none whitespace-nowrap"
       >
         <svg
           viewBox="0 0 24 24"

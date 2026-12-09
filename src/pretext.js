@@ -29,6 +29,10 @@ export function getPrepared(text, font = TABLE_FONT) {
   if (prepared === undefined) {
     prepared = prepare(value, font);
     preparedCache.set(key, prepared);
+    // Bound growth over a long session: evict oldest (insertion order).
+    while (preparedCache.size > 16000) {
+      preparedCache.delete(preparedCache.keys().next().value);
+    }
   }
   return prepared;
 }

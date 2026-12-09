@@ -76,9 +76,11 @@
               <button
                 type="button"
                 class="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer select-none"
+                aria-expanded={showSchemas}
+                aria-controls="qna-schemas"
                 on:click={() => showSchemas = !showSchemas}
               >
-                <svg class="size-3.5 transition-transform duration-200" class:rotate-90={showSchemas} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg class="size-3.5 transition-transform duration-200" class:rotate-90={showSchemas} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
                 </svg>
                 <span>{showSchemas ? 'Hide data schemas' : 'View data schemas'}</span>
@@ -86,7 +88,7 @@
             </div>
 
             {#if showSchemas}
-              <div class="space-y-3 pt-1">
+              <div id="qna-schemas" class="space-y-3 pt-1">
                 <p class="text-xs text-gray-600 dark:text-gray-400">
                   <span class="text-emerald-600 dark:text-emerald-400 font-semibold">Core fields</span> should remain stable, however additional columns, array values, or metadata may change in the future.
                 </p>

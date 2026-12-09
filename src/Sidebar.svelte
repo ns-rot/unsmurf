@@ -29,7 +29,7 @@
       'trades'
         ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-md'
         : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-300 dark:hover:bg-gray-700'}"
-      aria-label="Trade Search"
+      aria-label="Trade Search" aria-current={currentView === 'trades' ? 'page' : undefined}
       title="Trade Search"
     >
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8">
@@ -44,7 +44,7 @@
       'masters'
         ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-md'
         : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-300 dark:hover:bg-gray-700'}"
-      aria-label="Puppetmasters"
+      aria-label="Puppetmasters" aria-current={currentView === 'masters' ? 'page' : undefined}
       title="Puppetmasters"
     >
       <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
@@ -66,7 +66,7 @@
       'card'
         ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-md'
         : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-300 dark:hover:bg-gray-700'}"
-      aria-label="Card Search"
+      aria-label="Card Search" aria-current={currentView === 'card' ? 'page' : undefined}
       title="Card Search"
     >
       <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
@@ -84,7 +84,7 @@
       'qna'
         ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-md'
         : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-300 dark:hover:bg-gray-700'}"
-      aria-label="Q&A"
+      aria-label="Q&A" aria-current={currentView === 'qna' ? 'page' : undefined}
       title="Q&A"
     >
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -123,7 +123,7 @@
       'trades'
         ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-md'
         : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-300 dark:hover:bg-gray-700'}"
-      aria-label="Trade Search"
+      aria-label="Trade Search" aria-current={currentView === 'trades' ? 'page' : undefined}
       title="Trade Search"
     >
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8">
@@ -138,7 +138,7 @@
       'masters'
         ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-md'
         : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-300 dark:hover:bg-gray-700'}"
-      aria-label="Puppetmasters"
+      aria-label="Puppetmasters" aria-current={currentView === 'masters' ? 'page' : undefined}
       title="Puppetmasters"
     >
       <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
@@ -160,7 +160,7 @@
       'card'
         ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-md'
         : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-300 dark:hover:bg-gray-700'}"
-      aria-label="Card Search"
+      aria-label="Card Search" aria-current={currentView === 'card' ? 'page' : undefined}
       title="Card Search"
     >
       <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
@@ -178,7 +178,7 @@
       'qna'
         ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 shadow-md'
         : 'bg-gray-200 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-300 dark:hover:bg-gray-700'}"
-      aria-label="Q&A"
+      aria-label="Q&A" aria-current={currentView === 'qna' ? 'page' : undefined}
       title="Q&A"
     >
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">

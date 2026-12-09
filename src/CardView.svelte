@@ -3,6 +3,7 @@
   import { settingsStore } from "./settingsStore";
   import TallyTables from "./TallyTables.svelte";
   import CacheRefresh from "./CacheRefresh.svelte";
+  import Spinner from "./Spinner.svelte";
   import CardDetailedTables from "./CardDetailedTables.svelte";
   import GiftFlow from "./GiftFlow.svelte";
   import TradeActivityPlot from "./TradeActivityPlot.svelte";
@@ -52,7 +53,18 @@
   let loading = false;
   let lastCacheTime = null;
   let hasLookup = false;
+  let loadError = "";
+  let revalidating = false;
+  let notice = "";
+  let noticeTimer = null;
+  let cardFaceLoaded = false;
   let resultsSearchQuery = "";
+
+  function showNotice(message) {
+    notice = message;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { notice = ""; }, 5000);
+  }
 
   let rangePreset = "all";
   let customZoom = null;
@@ -94,71 +106,127 @@
     if (!activeName && !activeCardId) return;
     const loadSequence = ++cardLoadSequence;
     loading = true;
-    const requestedSeason = activeSeason;
-    // Resolve the valid card season before asking Maki for its trade history.
-    let id = activeCardId;
-    let seasonValue = activeSeason;
-    let resolved = activeName
-      ? await resolveCardId(activeName, activeSeason || undefined)
-      : null;
-    if (loadSequence !== cardLoadSequence) return;
-    if (!resolved && id) {
-      resolved = await resolveCardSeason(id, seasonValue || undefined);
-    }
-    if (resolved) {
-      id = resolved.id;
-      seasonValue = resolved.season || seasonValue;
-    } else if (!id) {
-      id = "";
-    }
-    activeCardId = id;
-    activeSeason = seasonValue;
-    if (id && seasonChoicesCardId !== id) {
+    loadError = "";
+    const incomingKey = `${activeName || activeCardId}|${activeSeason}`;
+    const hadPreviousCard = !!loadedKey;
+    const identityChanged = hadPreviousCard && incomingKey !== loadedKey;
+    if (identityChanged) {
+      // Identity changed (link click / season switch): don't let the old
+      // card's counts, chips and range state linger over the new load.
+      trades = [];
+      lastCacheTime = null;
+      rangePreset = "all";
+      customZoom = null;
+      presetAnchorEnd = null;
       seasonChoices = [];
-      const metadata = await fetchCardSeasons(id);
+      seasonChoicesCardId = "";
+      resultsSearchQuery = "";
+    }
+    const requestedSeason = activeSeason;
+    try {
+      // Resolve the valid card season before asking Maki for its trade history.
+      let id = activeCardId;
+      let seasonValue = activeSeason;
+      let resolved = activeName
+        ? await resolveCardId(activeName, activeSeason || undefined)
+        : null;
       if (loadSequence !== cardLoadSequence) return;
-      seasonChoicesCardId = id;
-      if (metadata) {
-        seasonChoices = metadata.seasons;
-        if (!activeName && metadata.name) activeName = canonicalizeName(metadata.name);
+      if (!resolved && id) {
+        resolved = await resolveCardSeason(id, seasonValue || undefined);
+        if (loadSequence !== cardLoadSequence) return;
       }
+      if (resolved) {
+        id = resolved.id;
+        seasonValue = resolved.season || seasonValue;
+      } else if (!id) {
+        id = "";
+      }
+      activeCardId = id;
+      activeSeason = seasonValue;
+      if (id && seasonChoicesCardId !== id) {
+        seasonChoices = [];
+        const metadata = await fetchCardSeasons(id);
+        if (loadSequence !== cardLoadSequence) return;
+        if (metadata) {
+          seasonChoicesCardId = id;
+          seasonChoices = metadata.seasons;
+          if (!activeName && metadata.name) activeName = canonicalizeName(metadata.name);
+        }
+      }
+      loadedKey = `${activeName || activeCardId}|${activeSeason}`;
+      if (onSearch && (String(seasonValue || "") !== String(requestedSeason || "") || (id && String(id) !== String(cardId || "")) || !cardName && activeName)) {
+        onSearch(activeName, seasonValue, id);
+      }
+      let fetched = [];
+      let cacheTime = null;
+      let fetchError = null;
+      let refreshedFresh = false;
+      if (id && seasonValue) {
+        const fetchResult = await fetchCardData(id, seasonValue, forceRefresh, {
+          onUpdate: (fresh) => {
+            if (loadSequence !== cardLoadSequence) return;
+            refreshedFresh = true;
+            trades = fresh.trades;
+            lastCacheTime = fresh.cacheTime;
+            loadError = "";
+          },
+        });
+        ({ trades: fetched, cacheTime, error: fetchError } = fetchResult);
+        if (fetchResult.source === "cache-stale") {
+          revalidating = true;
+          fetchResult.revalidated?.then(() => {
+            if (loadSequence === cardLoadSequence) revalidating = false;
+          });
+        }
+      }
+      if (loadSequence !== cardLoadSequence) return;
+      if (!refreshedFresh) trades = fetched;
+      if (!hadPreviousCard || identityChanged) {
+        // New card/season defaults to the full history rather than a
+        // rolling window. Same-card refresh preserves the current zoom.
+        rangePreset = "all";
+        customZoom = null;
+        presetAnchorEnd = null;
+      }
+      lastCacheTime = cacheTime;
+      hasLookup = true;
+      if (fetchError) {
+        const label = activeName ? uncanonicalizeName(activeName) : "this card";
+        loadError = cacheTime
+          ? `Couldn't refresh trades — showing cached data from ${new Date(cacheTime).toLocaleString()}.`
+          : `Couldn't load trades for ${label}${seasonValue ? ` (Season ${seasonValue})` : ""}. Check your connection and try again.`;
+      } else if (!id || !seasonValue) {
+        loadError = `Couldn't find a card for ${activeName ? uncanonicalizeName(activeName) : "that id"}${requestedSeason ? ` in Season ${requestedSeason}` : ""}. Check the name and season, then try again.`;
+      }
+    } catch (err) {
+      if (loadSequence !== cardLoadSequence) return;
+      console.error("Failed to load card:", err);
+      hasLookup = true;
+      loadError = "Couldn't reach the card lookup service. Check your connection and try again.";
+    } finally {
+      if (loadSequence === cardLoadSequence) loading = false;
     }
-    loadedKey = `${activeName || activeCardId}|${activeSeason}`;
-    if (onSearch && (String(seasonValue || "") !== String(requestedSeason || "") || !cardName && activeName)) {
-      onSearch(activeName, seasonValue, id);
-    }
-    let fetched = [];
-    let cacheTime = null;
-    if (id && seasonValue) {
-      ({ trades: fetched, cacheTime } = await fetchCardData(id, seasonValue, forceRefresh, {
-        onUpdate: (fresh) => {
-          if (loadSequence !== cardLoadSequence) return;
-          trades = fresh.trades;
-          lastCacheTime = fresh.cacheTime;
-        },
-      }));
-    }
-    if (loadSequence !== cardLoadSequence) return;
-    trades = fetched;
-    // Card views default to the full history rather than a rolling window.
-    rangePreset = "all";
-    customZoom = null;
-    presetAnchorEnd = null;
-    lastCacheTime = cacheTime;
-    hasLookup = true;
-    loading = false;
   }
 
   async function handleLookup() {
+    if (loading || randomLoading) return;
     const rawName = inputName.trim();
     const s = inputSeason.trim();
     if (!rawName) {
-      alert("Please enter a nation name.");
+      showNotice("Please enter a nation name — card lookup needs a nation name.");
       return;
     }
+    if (s && !/^\d+$/.test(s)) {
+      showNotice("Season should be a number (or blank for the latest season).");
+      return;
+    }
+    showNotice("");
+    loadError = "";
     const canonical = canonicalizeName(rawName);
     // Drop the previous card face/data immediately so the old one never lingers,
     // and show the new card face right away from the name we already know.
+    // Resolution happens exactly once, inside loadCard (previously this
+    // handler resolved, then loadCard resolved the same card again).
     trades = [];
     lastCacheTime = null;
     loadedKey = "";
@@ -169,14 +237,9 @@
     activeName = canonical;
     activeCardId = "";
     activeSeason = s;
-    const resolved = await resolveCardId(canonical, s || undefined);
-    const id = resolved?.id || "";
-    const resolvedSeason = resolved?.season || s;
     if (onSearch) {
-      onSearch(canonical, resolvedSeason, id);
+      onSearch(canonical, s, "");
     } else {
-      activeCardId = id;
-      activeSeason = resolvedSeason;
       loadCard();
     }
   }
@@ -189,10 +252,13 @@
     const selected = String(value);
     if (!selected || selected === activeSeason || loading) return;
     inputSeason = selected;
+    const option = seasonChoices.find((o) => String(o.season) === selected);
+    const sid = option?.cardId || "";
     if (onSearch) {
-      onSearch(activeName, selected, activeCardId);
+      onSearch(activeName, selected, sid);
     } else {
       activeSeason = selected;
+      if (sid) activeCardId = sid;
       loadedKey = "";
       loadCard(false);
     }
@@ -206,16 +272,17 @@
       const result = await fetchRandomCardData();
       if (loadSequence !== cardLoadSequence) return;
       if (!result?.card) {
-        alert("Could not load a random card. Please try again.");
+        showNotice("Could not load a random card. Please try again.");
         return;
       }
       const name = canonicalizeName(result.card.name || "");
       const id = String(result.card.cardid);
       const selectedSeason = String(result.card.season);
       if (!name || !id || !selectedSeason) {
-        alert("The random card response was incomplete.");
+        showNotice("The random card response was incomplete.");
         return;
       }
+      loadError = "";
       trades = [];
       lastCacheTime = null;
       seasonChoices = result.seasons;
@@ -226,6 +293,7 @@
       inputName = uncanonicalizeName(name);
       inputSeason = selectedSeason;
       loadedKey = "";
+      loading = true;
       if (onSearch) onSearch(name, selectedSeason, id);
       else loadCard(false);
     } finally {
@@ -250,6 +318,7 @@
   // Remount the iframe whenever the identity changes so the previous card face
   // cannot linger while the new embed loads.
   $: cardEmbedKey = `${cardNationName}|${activeSeason}|${isDarkTheme ? "dark" : "light"}`;
+  $: if (cardEmbedKey) cardFaceLoaded = false;
 
   // Zoom/step bounds start at the card's season launch rather than its
   // first trade (which can be ~2 weeks later): windows anchored to the
@@ -435,7 +504,7 @@
         on:keydown={handleEnter}
         placeholder="4"
         aria-label="Season"
-        class="w-3 shrink-0 bg-transparent py-2 text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left focus:outline-none"
+        class="w-9 shrink-0 bg-transparent py-2 text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left focus:outline-none"
       />
       <span class="mx-2 h-5 w-px bg-gray-300 dark:bg-gray-600 shrink-0" aria-hidden="true"></span>
       <button
@@ -447,7 +516,7 @@
         class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-gray-700 dark:hover:text-gray-200"
       >
         {#if randomLoading}
-          <svg class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" stroke-dasharray="36 20" /></svg>
+          <Spinner size="h-4 w-4" />
         {:else}
           <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="18" height="18" rx="3" />
@@ -477,7 +546,7 @@
         <div class="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
           <button
             type="button"
-            disabled={!canStepOlder}
+            disabled={loading || !canStepOlder}
             on:click={() => handleStepWindow(-1)}
             aria-label="Older period"
             class="w-6 h-6 inline-flex items-center justify-center rounded-full border transition shrink-0 {canStepOlder ? 'border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700' : 'border-gray-200 dark:border-gray-700/70 text-gray-300 dark:text-gray-600 opacity-45 cursor-not-allowed'}"
@@ -487,7 +556,7 @@
           <span class="whitespace-nowrap">{filterTitle}</span>
           <button
             type="button"
-            disabled={!canStepNewer}
+            disabled={loading || !canStepNewer}
             on:click={() => handleStepWindow(1)}
             aria-label="Newer period"
             class="w-6 h-6 inline-flex items-center justify-center rounded-full border transition shrink-0 {canStepNewer ? 'border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700' : 'border-gray-200 dark:border-gray-700/70 text-gray-300 dark:text-gray-600 opacity-45 cursor-not-allowed'}"
@@ -498,12 +567,12 @@
       {/if}
       <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-fit max-w-full">
         {#if customZoom}
-          <button
-            type="button"
+          <span
+            aria-current="true"
             class="px-3 py-1 rounded-full text-[11px] font-bold uppercase transition-all bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow"
           >
             Custom
-          </button>
+          </span>
           <span
             class="w-px h-3.5 bg-gray-300 dark:bg-gray-600 mx-0.5 shrink-0"
             aria-hidden="true"
@@ -514,7 +583,8 @@
           {@const active = !customZoom && rangePreset === step.id}
           <button
             type="button"
-            disabled={!enabled}
+            disabled={loading || !enabled}
+            aria-pressed={active}
             on:click={() => handleSelectRange(step.id)}
             class="px-3 py-1 rounded-full text-[11px] font-bold uppercase transition-all {active
               ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
@@ -530,10 +600,28 @@
   {/if}
 </div>
 
+{#if notice}
+  <p role="alert" class="mt-1.5 text-xs text-red-600 dark:text-red-400">{notice}</p>
+{/if}
+
+{#if loadError}
+  <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-700 dark:text-red-300" role="alert">
+    <span>{loadError}</span>
+    <button
+      type="button"
+      disabled={loading}
+      on:click={() => loadCard(true)}
+      class="font-semibold underline decoration-dotted underline-offset-2 hover:no-underline focus:outline-none disabled:opacity-60 disabled:cursor-wait"
+    >
+      Retry
+    </button>
+  </div>
+{/if}
+
 {#if lastCacheTime || loading || hasLookup}
   <div class="mt-1.5 flex min-h-[18px] items-center justify-end gap-1.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
-    {#if lastCacheTime && trades.length > 0}
-      <CacheRefresh cacheTime={lastCacheTime} onRefresh={() => loadCard(true)} {loading} />
+    {#if lastCacheTime}
+      <CacheRefresh cacheTime={lastCacheTime} onRefresh={() => loadCard(true)} loading={loading || revalidating} />
     {:else if loading}
       <span class="opacity-60">Loading…</span>
     {/if}
@@ -547,12 +635,17 @@
       {:else if cardEmbedUrl}
         {#key cardEmbedKey}
           <div class="relative w-full rounded-lg overflow-hidden bg-white dark:bg-gray-800 shadow-sm">
+            {#if !cardFaceLoaded}
+              <div class="absolute inset-0">
+                <CardLoadingPlaceholder label="Loading card…" aspect="h-full" />
+              </div>
+            {/if}
             <iframe
               src={cardEmbedUrl}
               title="Card"
               scrolling="no"
-              loading="lazy"
-              class="block w-full border-0 bg-transparent pointer-events-none"
+              on:load={() => (cardFaceLoaded = true)}
+              class="block w-full border-0 bg-transparent pointer-events-none transition-opacity duration-300 {cardFaceLoaded ? 'opacity-100' : 'opacity-0'}"
               style="aspect-ratio: 280 / 400;"
             ></iframe>
             <a
@@ -587,7 +680,15 @@
               class="relative aspect-[3/2] w-full overflow-hidden rounded-md border-2 bg-gray-200 dark:bg-gray-700 transition-opacity disabled:opacity-60 {String(option.season) === String(activeSeason) ? 'border-blue-500 ring-1 ring-blue-500' : 'border-transparent opacity-70 hover:opacity-100'}"
             >
               {#if option.thumbUrl}
-                <img src={option.thumbUrl} alt="" loading="lazy" class="h-full w-full object-cover" />
+                <img
+                  src={option.thumbUrl}
+                  alt=""
+                  loading="lazy"
+                  class="h-full w-full object-cover transition-opacity duration-300"
+                  style="opacity: 0"
+                  on:load={(e) => (e.currentTarget.style.opacity = "1")}
+                  on:error={(e) => (e.currentTarget.style.display = "none")}
+                />
               {/if}
               <span class="absolute inset-x-0 bottom-0 bg-black/70 py-0.5 text-center text-[10px] font-bold text-white">S{option.season}</span>
             </button>
@@ -602,19 +703,26 @@
     </div>
 
     <!-- History column -->
-    <div class="min-w-0">
-      {#if loading}
-        <CardLoadingPlaceholder label="Loading trade history…" aspect="min-h-[320px]" />
-      {:else if trades.length === 0}
+    <div class="min-w-0" aria-busy={loading || revalidating}>
+      {#if loading && !trades.length}
+        <div class="space-y-4" aria-busy="true">
+          <CardLoadingPlaceholder label="Loading trade history…" aspect="min-h-[380px]" />
+          <CardLoadingPlaceholder label="" aspect="min-h-[280px]" />
+          <CardLoadingPlaceholder label="" aspect="min-h-[420px]" />
+        </div>
+      {:else if trades.length === 0 && !loadError}
         <p class="text-gray-500 dark:text-gray-400 text-sm">
-          No trades found for this card.
+          No trades found for {activeName ? uncanonicalizeName(activeName) : "this card"}{activeSeason ? ` (Season ${activeSeason})` : ""}.
         </p>
       {:else if !$settingsStore.dataFetched}
+        <!-- Intentional gate: don't render grouped results until the puppet
+             sheet and current-nations (CTE) set have loaded, so nations
+             never flash ungrouped on init. -->
         <CardLoadingPlaceholder label="Preparing nation data…" aspect="min-h-[320px]" />
-      {:else}
+      {:else if trades.length > 0}
         <TradeActivityPlot
-          {loading}
-          buys={visibleTrades}
+          loading={false}
+          buys={trades}
           sells={[]}
           timeWindow={activeTimeWindow}
           onZoom={handleZoom}
@@ -647,10 +755,6 @@
               />
             {/if}
           </div>
-        {:else}
-          <p class="mb-5 rounded-lg bg-white px-4 py-3 text-sm text-gray-500 shadow-sm dark:bg-gray-800 dark:text-gray-400">
-            No trades have ever been recorded for this card.
-          </p>
         {/if}
 
         <div class="mt-1 mb-4 flex flex-col gap-1.5 sm:flex-row sm:items-center">
@@ -659,12 +763,12 @@
             bind:value={resultsSearchQuery}
             placeholder="Filter all results: nations, masters, cards"
             aria-label="Filter all results"
-            class="w-full sm:max-w-md h-[42px] rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500"
+            class="w-full sm:max-w-md h-[42px] rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 text-base text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500"
           />
         </div>
 
         <TallyTables
-          {loading}
+          loading={false}
           {sellTallyGifts}
           {buyTallyGifts}
           {sellTallyTrades}
@@ -681,7 +785,7 @@
         />
 
         <CardDetailedTables
-          {loading}
+          loading={false}
           trades={visibleTrades}
           avgSeries={rollingAverage}
           {filterLabel}

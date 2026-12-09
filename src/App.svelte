@@ -35,7 +35,6 @@
   import PuppetPopup from "./PuppetPopup.svelte";
   import ReportPuppetPopup from "./ReportPuppetPopup.svelte";
   import QnA from "./QnA.svelte";
-  import NationLinkPopup from "./NationLinkPopup.svelte";
   import CardView from "./CardView.svelte";
 
 import {
@@ -84,6 +83,16 @@ import {
   let lastCacheTime = null;
   let loadedNationId = "";
   let hasSearched = false;
+  let loadError = "";
+  let revalidating = false;
+  let notice = "";
+  let noticeTimer = null;
+
+  function showNotice(message) {
+    notice = message;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { notice = ""; }, 5000);
+  }
   let keyboardOpen = false;
   let cleanupViewportListener = null;
   let showReportPopup = false;
@@ -215,18 +224,37 @@ import {
 
   async function loadTradeData(forceRefresh = false) {
     if (!nationId.trim()) {
-      alert("Please enter a nation name.");
       return;
     }
 
     hasSearched = true;
     const requestId = ++tradeLoadRequest;
     loading = true;
+    loadError = "";
     const safeNation = nationId.trim();
     const requestedNationId = canonicalizeName(safeNation);
+    const previousLoadedId = loadedNationId;
+    const isNewNation = requestedNationId !== previousLoadedId;
     loadingNationId = requestedNationId;
     setQueryParam("q", safeNation);
     document.title = `Unsmurf | ${uncanonicalizeName(safeNation)}`;
+    // Reset per-lookup UI state up front only for a *different* nation, so
+    // the previous nation's filter and zoom cannot style the incoming
+    // results. Same-nation refresh (the Refresh button) must preserve the
+    // current zoom/filter throughout the load — resetting here made the
+    // range flash to "All" until the fetch completed and re-applied a
+    // preset. A different nation's results are also cleared (skeletons
+    // show instead of stale tables).
+    if (isNewNation) {
+      resultsSearchQuery = "";
+      rangePreset = "all";
+      customZoom = null;
+      presetAnchorEnd = null;
+      buys = [];
+      sells = [];
+      lastCacheTime = null;
+      loadedNationId = "";
+    }
 
     try {
       // A stale-while-revalidate update can land before the awaited initial
@@ -256,14 +284,44 @@ import {
       // A later lookup owns the view if requests complete out of order.
       if (requestId !== tradeLoadRequest) return;
 
-      if (!refreshed.buyer) buys = fetchedBuys.trades;
-      if (!refreshed.seller) sells = fetchedSells.trades;
-      const nextExtent = getTradesTimestampExtent(buys, sells);
-      rangePreset = getDefaultRangePreset(nextExtent.minTs, nextExtent.maxTs);
-      customZoom = null;
-      presetAnchorEnd = null;
-      lastCacheTime = fetchedBuys.cacheTime || fetchedSells.cacheTime || null;
-      loadedNationId = requestedNationId;
+      const buyOk = !fetchedBuys.error;
+      const sellOk = !fetchedSells.error;
+      const eitherCached = fetchedBuys.cacheTime || fetchedSells.cacheTime;
+      const label = uncanonicalizeName(requestedNationId);
+      if (buyOk && sellOk) {
+        loadError = "";
+      } else if (!buyOk && !sellOk) {
+        loadError = eitherCached
+          ? `Couldn't refresh trades for ${label} — showing cached data.`
+          : `Couldn't load trades for ${label}. Check your connection and try again.`;
+      } else {
+        const missing = !buyOk && !sellOk ? "" : !buyOk ? "buys" : "sells";
+        loadError = `Couldn't load ${missing} for ${label} — showing what's available.`;
+      }
+      // A side is usable when it succeeded or fell back to cached trades.
+      // On failure with nothing cached: keep last-good data for a
+      // same-nation refresh, empty for a new nation.
+      if (!refreshed.buyer) buys = buyOk || fetchedBuys.cacheTime ? fetchedBuys.trades : isNewNation ? [] : buys;
+      if (!refreshed.seller) sells = sellOk || fetchedSells.cacheTime ? fetchedSells.trades : isNewNation ? [] : sells;
+      if (isNewNation) {
+        const nextExtent = getTradesTimestampExtent(buys, sells);
+        rangePreset = getDefaultRangePreset(nextExtent.minTs, nextExtent.maxTs);
+        customZoom = null;
+        presetAnchorEnd = null;
+      }
+      lastCacheTime = Math.max(lastCacheTime || 0, fetchedBuys.cacheTime || 0, fetchedSells.cacheTime || 0) || null;
+      if (buyOk || sellOk || eitherCached) loadedNationId = requestedNationId;
+      if (fetchedBuys.source === "cache-stale" || fetchedSells.source === "cache-stale") {
+        revalidating = true;
+        Promise.allSettled([fetchedBuys.revalidated, fetchedSells.revalidated]).then(() => {
+          if (requestId === tradeLoadRequest) revalidating = false;
+        });
+      }
+    } catch (err) {
+      if (requestId === tradeLoadRequest) {
+        console.error("Failed to load trade data:", err);
+        loadError = `Couldn't load trades for ${uncanonicalizeName(requestedNationId)}. Check your connection and try again.`;
+      }
     } finally {
       if (requestId === tradeLoadRequest) {
         loading = false;
@@ -273,23 +331,34 @@ import {
   }
 
   async function handleRandom() {
+    if (loading || randomLoading) return;
     randomLoading = true;
     try {
       let pick = pickRandomCandidate();
       while (!pick) {
-        if (!(await refillRandomCandidates())) break;
+        const status = await refillRandomCandidates();
+        if (status === "error") {
+          showNotice("Couldn't load random candidates. Please try again.");
+          break;
+        }
+        if (status === "exhausted") break;
         pick = pickRandomCandidate();
       }
       if (pick) {
-        nationId = pick;
-        await loadTradeData();
+        // Show the human-friendly name immediately; loadTradeData
+        // canonicalizes internally for query/URL. (Previously the raw
+        // canonical name sat in the input for the whole load, then flipped.)
         nationId = uncanonicalizeName(pick);
+        await loadTradeData();
         if (randomCandidateCount() === 0) {
           await refillRandomCandidates();
         }
-      } else {
-        alert("No random candidates available right now.");
+      } else if (!loadError && !notice) {
+        showNotice("No random candidates available right now.");
       }
+    } catch (err) {
+      console.error("Random nation failed:", err);
+      showNotice("Couldn't load a random nation. Please try again.");
     } finally {
       randomLoading = false;
     }
@@ -390,8 +459,18 @@ import {
     }
   }
 
+  async function loadSheets() {
+    try {
+      await fetchSheets();
+      if (loadError.startsWith("Couldn't load puppet data")) loadError = "";
+    } catch (err) {
+      console.error("Failed to load puppet data:", err);
+      loadError = "Couldn't load puppet data — some nation info may be missing.";
+    }
+  }
+
   async function handleAuxDataReady() {
-    await fetchSheets();
+    await loadSheets();
   }
 
   onMount(async () => {
@@ -415,12 +494,20 @@ import {
     const seasonFromURL = getQueryParam("s");
     
     if (window.visualViewport) {
+      let lastVpHeight = -1;
+      let lastVpTop = -9999;
       const updateViewport = () => {
         const viewport = window.visualViewport;
         keyboardOpen = viewport.height < window.innerHeight * 0.85;
-        document.documentElement.style.setProperty('--app-height', `${viewport.height}px`);
-        document.documentElement.style.setProperty('--visual-viewport-height', `${viewport.height}px`);
-        document.documentElement.style.setProperty('--visual-viewport-offset-top', `${viewport.offsetTop}px`);
+        const roundedHeight = Math.round(viewport.height);
+        const roundedTop = Math.round(viewport.offsetTop);
+        if (roundedHeight !== lastVpHeight || roundedTop !== lastVpTop) {
+          lastVpHeight = roundedHeight;
+          lastVpTop = roundedTop;
+          document.documentElement.style.setProperty('--app-height', `${viewport.height}px`);
+          document.documentElement.style.setProperty('--visual-viewport-height', `${viewport.height}px`);
+          document.documentElement.style.setProperty('--visual-viewport-offset-top', `${viewport.offsetTop}px`);
+        }
         document.documentElement.dataset.keyboardOpen = keyboardOpen;
       };
       window.visualViewport.addEventListener('resize', updateViewport);
@@ -432,18 +519,21 @@ import {
       updateViewport();
     }
 
+    // An explicit v param wins over a stray m param.
     if (viewFromURL === 'q') {
       currentView = 'qna';
       document.title = "Unsmurf | Q&A";
-    } else if (viewFromURL === 'm' || masterFromURL) {
-      currentView = 'masters';
-      document.title = "Unsmurf | Puppetmasters";
     } else if (viewFromURL === 'c' || viewFromURL === 'card') {
       currentView = 'card';
       if (cardFromURL) cardId = cardFromURL;
       if (cardNameFromURL) cardName = cardNameFromURL;
       if (seasonFromURL) cardSeason = seasonFromURL;
       document.title = cardDocumentTitle(cardSeason, cardNameFromURL, cardId);
+    } else if (viewFromURL === 'm' || masterFromURL) {
+      currentView = 'masters';
+      document.title = masterFromURL
+        ? `Unsmurf | ${uncanonicalizeName(masterFromURL)}'s Puppets`
+        : "Unsmurf | Puppetmasters";
     }
 
     if (masterFromURL) {
@@ -452,15 +542,18 @@ import {
 
     auxDataReadyHandler = handleAuxDataReady;
     window.addEventListener('UNSMURF_AUX_DATA_READY', auxDataReadyHandler);
-    
-    await fetchSheets();
+
+    // Intentional init order: load the puppet sheets (masters, puppets and
+    // the current-nations/CTE set) *before* any trade data is fetched or
+    // rendered, so the first paint already groups nations by puppetmaster
+    // and marks CTE correctly instead of flashing ungrouped nations.
+    await loadSheets();
 
     if (fromURL) {
       nationId = uncanonicalizeName(fromURL);
-      await loadTradeData();
-    } else if (masterFromURL && currentView === 'masters') {
-      // Force update after data loads
-      selectedMaster = selectedMaster;
+      if (currentView === 'trades') {
+        await loadTradeData();
+      }
     }
   });
 
@@ -491,7 +584,11 @@ import {
       setQueryParam("s", null);
     }
     if (currentView === "trades") {
-      document.title = nationId ? `Unsmurf | ${uncanonicalizeName(nationId)}` : "Unsmurf";
+      document.title = loadedNationId
+        ? `Unsmurf | ${uncanonicalizeName(loadedNationId)}`
+        : nationId
+          ? `Unsmurf | ${uncanonicalizeName(nationId)}`
+          : "Unsmurf";
     } else if (currentView === "masters") {
       document.title = "Unsmurf | Puppetmasters";
     } else if (currentView === "qna") {
@@ -535,8 +632,12 @@ import {
     setQueryParam("s", safeSeason || null);
     setQueryParam("card", safeId || null);
     setQueryParam("q", null);
+    setQueryParam("m", null);
     document.title = cardDocumentTitle(safeSeason, safeName, safeId);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({
+      top: 0,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
   }
 
   // Route in-app card links (rendered by the detailed tables) without a reload.
@@ -603,7 +704,7 @@ import {
 
 <!-- Main Content Wrapper -->
 <div
-  class="md:ml-16 px-3 sm:px-6 md:px-8 lg:px-[5%] min-h-dvh pb-20 transition-all duration-500 md:pb-0"
+  class="md:ml-16 px-3 sm:px-6 md:px-8 lg:px-[5%] min-h-dvh pb-20 md:pb-0"
   class:mt-10={!centerContent}
   class:pt-4={compactSearchContent}
   class:md:py-12={!centerContent}
@@ -618,6 +719,24 @@ import {
       <UnsmurfTrades bind:nationId {loadTradeData} {loading} randomLoading={randomLoading} onRandom={handleRandom} />
     </div>
 
+    {#if notice}
+      <p role="status" class="mt-2 text-sm text-red-600 dark:text-red-400">{notice}</p>
+    {/if}
+
+    {#if loadError}
+      <div class="mt-3 max-w-xl flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-700 dark:text-red-300" role="alert">
+        <span>{loadError}</span>
+        <button
+          type="button"
+          disabled={loading}
+          on:click={() => loadTradeData(true)}
+          class="font-semibold underline decoration-dotted underline-offset-2 hover:no-underline focus:outline-none disabled:opacity-60 disabled:cursor-wait"
+        >
+          Retry
+        </button>
+      </div>
+    {/if}
+
     {#if nationId.trim().length > 2 && canonicalizedName !== loadedNationId}
       <div class="nation-preview-shell bg-white dark:bg-gray-800 border border-gray-200/80 dark:border-gray-700/70 rounded-xl shadow-lg mt-2 midnight:!bg-black midnight:!border-gray-700">
         <NationAlert {nationId} preview {loading} onSelect={(name) => { nationId = uncanonicalizeName(name); loadTradeData(); }} />
@@ -625,7 +744,7 @@ import {
     {/if}
 
     <!-- Results header (CSS-collapsed during loading so the preview is alone) -->
-    {#if !lastCacheTime}
+    {#if !hasSearched}
       <p class="text-gray-500 dark:text-gray-400 text-sm mt-6">
         Puppets missing? Add them <a href="https://forms.gle/DW4CMWAVQ3TDpj25A" target="_blank" rel="noopener noreferrer" class="text-blue-600 dark:text-blue-400 hover:underline">here</a>.
       </p>
@@ -634,12 +753,13 @@ import {
     {#if lastCacheTime && loadedNationId}
       <div
         class="transition-all duration-300 ease-out overflow-hidden"
+        aria-busy={loading || revalidating}
         style="max-height: {loadingResults ? '0' : '500'}px; opacity: {loadingResults ? '0' : '1'}; margin-top: {loadingResults ? '0' : '1.5rem'}; margin-bottom: {loadingResults ? '0' : '1.5rem'};"
       >
         <NationAlert
           nationId={loadedNationId}
           cacheTime={lastCacheTime}
-          {loading}
+          loading={loading || revalidating}
           onRefresh={() => loadTradeData(true)}
           onReport={() => { reportNationName = uncanonicalizeName(loadedNationId); showReportPopup = true; }}
           hasRecords={buys.length > 0 || sells.length > 0}
@@ -660,7 +780,7 @@ import {
     {/if}
 
     <!-- Tables (stay visible until lookup is clicked) -->
-    {#if lastCacheTime}
+    {#if loadedNationId}
       {#if buys.length > 0 || sells.length > 0}
         <TradeActivityPlot
           loading={loadingResults}
@@ -678,7 +798,7 @@ import {
             bind:value={resultsSearchQuery}
             placeholder="Filter all results: nations, masters, cards"
             aria-label="Filter all results"
-            class="w-full sm:max-w-md h-[42px] rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500"
+            class="w-full sm:max-w-md h-[42px] rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 text-base text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500"
           />
         </div>
 
@@ -711,9 +831,37 @@ import {
         />
       {:else if !loadingResults}
         <p class="text-gray-500 dark:text-gray-400 mt-6 text-sm">
-          No trades found for {uncanonicalizeName(canonicalizedName)}.
+          No trades found for {uncanonicalizeName(loadedNationId || canonicalizedName)}.
         </p>
       {/if}
+    {:else if loading}
+      <!-- First-ever lookup: skeletons at realistic heights instead of a
+           blank gap that later explodes into full-height results. -->
+      <TradeActivityPlot loading buys={[]} sells={[]} timeWindow={null} />
+      <TallyTables
+        loading={true}
+        sellTallyGifts={[]}
+        buyTallyGifts={[]}
+        sellTallyTrades={[]}
+        buyTallyTrades={[]}
+        {makeTallyColumns}
+        {makeTallyRows}
+        filterLabel=""
+        filterTitle=""
+        allTimeCounts={null}
+        globalSearch=""
+      />
+      <DetailedTables
+        loading={true}
+        buys={[]}
+        sells={[]}
+        {makeTradeColumns}
+        {makeGiftColumns}
+        filterLabel=""
+        filterTitle=""
+        allTimeCounts={null}
+        globalSearch=""
+      />
     {/if}
   {:else if currentView === 'masters'}
     <Puppetmasters onSelectMaster={handleSelectMaster} />

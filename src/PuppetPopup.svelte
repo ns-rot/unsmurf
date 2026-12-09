@@ -14,6 +14,13 @@
   // Sort state: 0 = Alphabetical, 1 = Active First, 2 = CTE First
   let sortMode = 0;
 
+  // Virtualized rendering: giant puppet lists (tens of thousands) made
+  // the popup lag by building every row's DOM up front. Only the rows
+  // around the current scroll position are built, between full-height
+  // spacers so the native scrollbar still reflects the entire list.
+  let listScrollTop = 0;
+  const OVERSCAN_PX = 600;
+
   const palette = [
     "bg-[rgb(0,158,115)]",   // Green
     "bg-[rgb(0,114,178)]",   // Blue
@@ -53,8 +60,22 @@
     return { colors, order };
   }
 
-  // Reactive source colors - updates when cache is loaded
-  $: ({ colors: sourceColors, order: sourceOrder } = buildSourceColors());
+  // Reactive source colors - memoised by cache identity so unrelated
+  // updates (scrolling, sorting) don't rescan the whole puppet cache.
+  let _sourceColorCache = null;
+  let _sourceColorFor = undefined;
+  $: ({ colors: sourceColors, order: sourceOrder } = (() => {
+    // Re-run when the popup mounts before the sheet cache arrives (deep
+    // links) and the data lands afterwards — otherwise the empty
+    // pre-load result would be memoised forever (all-grey source dots).
+    void puppetList;
+    void $settingsStore?.dataFetched;
+    if (_sourceColorFor !== puppetMasterCache) {
+      _sourceColorFor = puppetMasterCache;
+      _sourceColorCache = buildSourceColors();
+    }
+    return _sourceColorCache;
+  })());
 
   // Equal-angle conic gradient split across source colors
   function conicStops(sheets) {
@@ -73,10 +94,6 @@
     const entry = findPuppetmaster(canonicalizeName(puppet));
     if (!entry || entry.sheets.length === 0) return [];
     return [...new Set(entry.sheets.map(s => s?.toLowerCase()).filter(Boolean))];
-  }
-
-  function toggleSort() {
-    sortMode = (sortMode + 1) % 3;
   }
 
   let sortCmp = null;
@@ -116,12 +133,6 @@
   // Unique sources in current puppet list for dynamic legend
   $: usedSources = [...new Set(sortedPuppetList.flatMap(p => getSourceSheets(p)).filter(Boolean))];
 
-  function getSortTitle(mode) {
-    if (mode === 1) return "Sorting by Status (Active First)";
-    if (mode === 2) return "Sorting by Status (CTE First)";
-    return "Sorting Alphabetically";
-  }
-
   let scrollContainer;
   let containerHeight = 0;
   let windowWidth = 0;
@@ -135,6 +146,101 @@
     if (windowWidth >= 640) return 3; // sm
     return 2; // default
   })();
+
+  // Virtual window: chunk into visual rows (matching the CSS column
+  // breakpoints), estimate row heights from wrapped-line counts, prefix-
+  // sum them, and render only the rows overlapping the scroll viewport
+  // (plus overscan). Spacer heights above/below preserve total scroll
+  // height, so the scrollbar thumb size/position stay truthful.
+  // Measured heights (from rendered rows) override estimates, with a
+  // global calibration ratio for the rest — otherwise estimation drift
+  // accumulates over thousands of rows and seek-rail jumps land wrong.
+  const measuredHeights = new Map();
+  let measureVersion = 0;
+  // NOTE: no reactive reset block here — one that assigns listScrollTop
+  // re-runs whenever listScrollTop changes, which would snap every
+  // programmatic jump (and manual scroll) back to the top. Resetting is
+  // explicit, from the sort buttons only; a new master remounts fresh.
+  function resetVirtualScroll() {
+    measuredHeights.clear();
+    measureVersion++;
+    listScrollTop = 0;
+    if (scrollContainer) scrollContainer.scrollTop = 0;
+  }
+  $: virtualRows = (() => {
+    const rows = [];
+    const cols = Math.max(1, numColumns);
+    for (let i = 0; i < sortedPuppetList.length; i += cols) {
+      rows.push(sortedPuppetList.slice(i, i + cols));
+    }
+    return rows;
+  })();
+  $: estimatedRowHeights = virtualRows.map((row) => {
+    const popupW = windowWidth < 640 ? windowWidth * 0.95 : windowWidth * 0.75;
+    const colW = Math.max(60, (popupW - 72) / Math.max(1, numColumns) - 8);
+    const charsPerLine = Math.max(6, Math.floor((colW - 28) / 9));
+    let h = ROW_HEIGHT;
+    for (const p of row) {
+      const lines = Math.max(1, Math.ceil(p.length / charsPerLine));
+      h = Math.max(h, lines * 20 + 8);
+    }
+    return h;
+  });
+  $: calibration = (() => {
+    void measureVersion;
+    let m = 0;
+    let e = 0;
+    for (const [idx, h] of measuredHeights) {
+      const est = estimatedRowHeights[idx];
+      if (est) {
+        m += h;
+        e += est;
+      }
+    }
+    return e ? Math.min(1.3, Math.max(0.75, m / e)) : 1;
+  })();
+  $: rowHeights = estimatedRowHeights.map((h, i) => measuredHeights.get(i) ?? h * calibration);
+  $: rowTops = (() => {
+    const tops = [];
+    let y = 0;
+    for (const h of rowHeights) {
+      tops.push(y);
+      y += h;
+    }
+    return tops;
+  })();
+  $: totalVirtualHeight = rowHeights.reduce((a, b) => a + b, 0);
+  $: startRow = (() => {
+    const target = Math.max(0, listScrollTop - OVERSCAN_PX);
+    let lo = 0;
+    let hi = Math.max(0, rowHeights.length - 1);
+    let ans = hi;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (rowTops[mid] + rowHeights[mid] > target) {
+        ans = mid;
+        hi = mid - 1;
+      } else lo = mid + 1;
+    }
+    return ans;
+  })();
+  $: endRow = (() => {
+    const target = listScrollTop + (containerHeight || 600) + OVERSCAN_PX;
+    let lo = 0;
+    let hi = Math.max(0, rowHeights.length - 1);
+    let ans = lo;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (rowTops[mid] <= target) {
+        ans = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    return ans;
+  })();
+  $: visibleRows = virtualRows.slice(startRow, endRow + 1).map((row, r) => ({ row, index: startRow + r }));
+  $: topSpacerH = rowTops[startRow] || 0;
+  $: bottomSpacerH = Math.max(0, totalVirtualHeight - (rowTops[endRow] + (rowHeights[endRow] || 0)));
 
   $: seekSections = (() => {
     if (sortedPuppetList.length === 0 || !containerHeight) return [];
@@ -294,23 +400,144 @@
     return collapsed;
   })();
 
-  function scrollToSection(index) {
-    if (index === undefined) return;
-    const el = document.getElementById(`puppet-${index}`);
-    if (el) {
-      el.scrollIntoView({ behavior: "auto", block: "start" });
+  // Fit every rail label inside the pill: shrink buttons when there are
+  // many sections instead of letting overflow-hidden clip the ends.
+  $: railBtnH = seekSections.length
+    ? Math.max(14, Math.min(24, Math.floor(((containerHeight || 550) - 24) / seekSections.length)))
+    : 24;
+
+  function measureVisibleRows() {
+    if (!scrollContainer) return;
+    let changed = false;
+    for (const el of scrollContainer.querySelectorAll("[data-vrow]")) {
+      const idx = Number(el.dataset.vrow);
+      const h = el.offsetHeight;
+      if (h > 0 && measuredHeights.get(idx) !== h) {
+        measuredHeights.set(idx, h);
+        changed = true;
+      }
+    }
+    if (changed) measureVersion++;
+  }
+
+  let measureScheduled = false;
+  let jumpInProgress = false;
+  async function scrollToSection(index) {
+    if (index === undefined || !scrollContainer) return;
+    // Ease-in place rather than scrolling through the whole list:
+    // silently jump to just before the target (just after it when
+    // seeking backwards), measure there to calibrate the exact top,
+    // then smoothly animate the short remaining distance into place.
+    // Height recalibration stays frozen during the animation itself so
+    // the spacers/total height can't shift under it (no overshoot).
+    const row = Math.floor(index / Math.max(1, numColumns));
+    const sc = scrollContainer;
+    const PREROLL = 360;
+    // Close target: do it the real way — smooth-scroll directly from the
+    // current position (a no-op if already there, e.g. clicking the same
+    // rail letter twice), instead of the preroll jump-and-return.
+    if (Math.abs((rowTops[row] || 0) - sc.scrollTop) <= PREROLL * 2) {
+      jumpInProgress = true;
+      try {
+        const el0 = document.getElementById(`puppet-${index}`);
+        const destTop = el0 ? Math.max(0, el0.offsetTop - 16) : rowTops[row] || 0;
+        listScrollTop = destTop;
+        sc.scrollTo({ top: destTop, behavior: "smooth" });
+        let last = -1;
+        for (let w = 0; w < 40; w++) {
+          await new Promise((r) => setTimeout(r, 50));
+          if (Math.abs(sc.scrollTop - last) < 1 && Math.abs(sc.scrollTop - destTop) < 4) break;
+          last = sc.scrollTop;
+        }
+      } finally {
+        jumpInProgress = false;
+      }
+      return;
+    }
+    jumpInProgress = true;
+    const prevBehavior = sc.style.scrollBehavior;
+    try {
+      // Pre-render the destination window (instant jump to just before
+      // the target), measure it, and read the target's exact DOM offset.
+      // The single smooth animation then goes straight to that offset —
+      // no measuring afterwards, so nothing shifts/corrects mid-flight.
+      const targetTop0 = rowTops[row] || 0;
+      const dir = targetTop0 >= sc.scrollTop ? 1 : -1;
+      const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      const startPos = Math.max(0, Math.min(targetTop0 - dir * PREROLL, maxScroll));
+      sc.style.scrollBehavior = "auto";
+      listScrollTop = startPos;
+      sc.scrollTop = startPos;
+      await tick();
+      measureVisibleRows();
+      await tick();
+      let el = document.getElementById(`puppet-${index}`);
+      for (let iter = 0; el == null && iter < 3; iter++) {
+        const top = rowTops[row] || 0;
+        listScrollTop = top;
+        sc.scrollTop = top;
+        await tick();
+        measureVisibleRows();
+        await tick();
+        el = document.getElementById(`puppet-${index}`);
+      }
+      const destTop = el ? Math.max(0, el.offsetTop - 16) : rowTops[row] || 0;
+      sc.style.scrollBehavior = prevBehavior;
+      listScrollTop = destTop;
+      sc.scrollTo({ top: destTop, behavior: "smooth" });
+      let last = -1;
+      for (let w = 0; w < 40; w++) {
+        await new Promise((r) => setTimeout(r, 50));
+        if (Math.abs(sc.scrollTop - last) < 1 && Math.abs(sc.scrollTop - destTop) < 4) break;
+        last = sc.scrollTop;
+      }
+    } finally {
+      jumpInProgress = false;
+      sc.style.scrollBehavior = prevBehavior;
+      // No measuring here: recalibrating now would shift spacers under
+      // the settled viewport and look like a correction jump.
     }
   }
+
+  function handleListScroll() {
+    if (!scrollContainer) return;
+    listScrollTop = scrollContainer.scrollTop;
+    if (!jumpInProgress && !measureScheduled) {
+      measureScheduled = true;
+      tick().then(() => {
+        measureVisibleRows();
+        measureScheduled = false;
+      });
+    }
+  }
+
+  let closeBtn = null;
+  function handleKeydown(e) {
+    if (e.key === "Escape") onClose();
+  }
+
+  onMount(() => {
+    const opener = document.activeElement;
+    closeBtn?.focus();
+    tick().then(() => measureVisibleRows());
+    return () => {
+      if (opener && opener !== document.body) opener.focus?.();
+    };
+  });
 </script>
 
-<svelte:window bind:innerWidth={windowWidth} />
+<svelte:window bind:innerWidth={windowWidth} on:keydown={handleKeydown} />
 
 <!-- Overlay that covers the entire screen -->
 <div
   class="fixed inset-0 bg-black bg-opacity-50 dark:bg-opacity-80 flex items-center justify-center z-50 backdrop-blur-sm transition-all"
+  on:click|self={onClose}
 >
   <!-- Popup container -->
   <div
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="puppet-popup-title"
     class="puppet-modal h-3/4 w-[95%] sm:w-3/4 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 rounded-lg shadow-2xl flex flex-col overflow-hidden border border-gray-200 dark:border-gray-700"
   >
     <!-- Header with title and close button -->
@@ -318,7 +545,7 @@
       class="flex justify-between items-center px-3 py-4 sm:p-4 border-b border-gray-200 dark:border-gray-700"
     >
       <div class="flex flex-col">
-        <h2 class="text-xl font-semibold font-sans">
+        <h2 id="puppet-popup-title" class="text-xl font-semibold font-sans">
           {nationName}
         </h2>
         <h3 class="text-gray-600 dark:text-gray-400">
@@ -330,26 +557,33 @@
       </div>
 
       <div class="flex items-center space-x-2">
-        <button
-          on:click={toggleSort}
-          class="sort-toggle w-8 h-8 flex items-center justify-center rounded-full bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors focus:outline-none font-sans"
-          title={getSortTitle(sortMode)}
+        <div
+          role="group"
+          aria-label="Sort puppets"
+          class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-950 border border-gray-300 dark:border-gray-700 rounded-full w-44 sm:w-52 shrink-0"
         >
-          {#if sortMode === 1}
-            <!-- Active First -->
-            <span>&#xe000;</span>
-          {:else if sortMode === 2}
-            <!-- CTE First -->
-            <span class="text-red-600 dark:text-red-400">&#xe000;</span>
-          {:else}
-            <!-- Alphabetical -->
-            <span class="text-xs font-bold">A-Z</span>
-          {/if}
-        </button>
+          {#each [[0, "A-Z"], [1, "Active"], [2, "CTE"]] as [option, label]}
+            {@const active = sortMode === option}
+            <button
+              type="button"
+              aria-pressed={active}
+              on:click={() => {
+                sortMode = option;
+                resetVirtualScroll();
+              }}
+              class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all {active
+                ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
+                : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}"
+            >
+              {label}
+            </button>
+          {/each}
+        </div>
 
         <button
+          bind:this={closeBtn}
           on:click={onClose}
-          class="text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 focus:outline-none"
+          class="p-2 -m-2 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 focus:outline-none"
           aria-label="Close popup"
         >
           <svg
@@ -376,55 +610,65 @@
         class="flex-grow pl-3 pr-14 py-4 sm:pl-4 sm:py-4 sm:pr-14 overflow-auto scroll-smooth"
         bind:this={scrollContainer}
         bind:clientHeight={containerHeight}
+        on:scroll={handleListScroll}
       >
-        <!-- Full list rendering without virtualization -->
-        <div class="w-full flex flex-wrap">
-          {#each sortedPuppetList as puppet, i (puppet)}
-            <div
-              id="puppet-{i}"
-              class="w-1/2 sm:w-1/3 md:w-1/4 lg:w-1/5 xl:w-1/6 pb-2 text-left transition-colors whitespace-normal break-words overflow-hidden flex items-start pr-2"
-              style="min-height: {ROW_HEIGHT}px;"
-            >
-              <span class="block w-full leading-tight flex items-start gap-1.5 min-w-0">
-                {#if !isNationCurrent(canonicalizeName(puppet))}
-                  <span
-                    class="font-sans select-none text-red-600 dark:text-red-400 flex-shrink-0"
-                    >&#xe000;</span
-                  >
-                {/if}
-                {#if $settingsStore.showSource}
-                  {@const srcs = getSourceSheets(puppet)}
-                  {#if srcs.length === 1}
+        <!-- Virtualized rendering: spacers preserve the full scroll height
+             (truthful scrollbar) while only the visible window is built. -->
+        <div style="height: {topSpacerH}px" aria-hidden="true"></div>
+        {#each visibleRows as { row, index: rowIndex } (rowIndex)}
+          <!-- Row height pinned to its estimate: offsets stay exact no
+               matter which rows are currently in the window, so jumps
+               land once with no end-of-animation correction shift. -->
+          <div class="flex w-full" data-vrow={rowIndex} style="height: {rowHeights[rowIndex]}px">
+            {#each row as puppet, col (puppet)}
+              {@const i = rowIndex * numColumns + col}
+              <div
+                id="puppet-{i}"
+                class="w-1/2 sm:w-1/3 md:w-1/4 lg:w-1/5 xl:w-1/6 pb-2 text-left transition-colors whitespace-normal break-words overflow-hidden flex items-start pr-2"
+                style="min-height: {ROW_HEIGHT}px;"
+              >
+                <span class="block w-full leading-tight flex items-start gap-1.5 min-w-0">
+                  {#if !isNationCurrent(canonicalizeName(puppet))}
                     <span
-                      class="w-2 h-2 rounded-full flex-shrink-0 mt-1 {sourceColors[srcs[0]] || 'bg-gray-500'}"
-                      title="Data source: {srcs[0].charAt(0).toUpperCase() + srcs[0].slice(1)}"
-                    ></span>
-                  {:else if srcs.length > 1}
-                    <span
-                      class="w-2 h-2 rounded-full flex-shrink-0 mt-1"
-                      style="background: conic-gradient({conicStops(srcs)})"
-                      title="Data source: {srcs.map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(', ')}"
-                    ></span>
+                      class="font-sans select-none text-red-600 dark:text-red-400 flex-shrink-0"
+                      >&#xe000;</span
+                    >
                   {/if}
-                {/if}
-                <a
-                  href={getNationLink(
-                    puppet.replace(/cte/i, "").trim(),
-                    "puppetPopup",
-                  )}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-nation="true"
-                  data-nation-name={puppet.replace(/cte/i, "").trim()}
-                  class="text-gray-900 hover:text-gray-600 dark:text-gray-100 dark:hover:text-gray-400 no-underline hover:underline min-w-0 break-words"
-                  style="overflow-wrap: anywhere; word-break: break-word;"
-                >
-                  {puppet}
-                </a>
-              </span>
-            </div>
-          {/each}
-        </div>
+                  {#if $settingsStore.showSource}
+                    {@const srcs = getSourceSheets(puppet)}
+                    {#if srcs.length === 1}
+                      <span
+                        class="w-2 h-2 rounded-full flex-shrink-0 mt-1 {sourceColors[srcs[0]] || 'bg-gray-500'}"
+                        title="Data source: {srcs[0].charAt(0).toUpperCase() + srcs[0].slice(1)}"
+                      ></span>
+                    {:else if srcs.length > 1}
+                      <span
+                        class="w-2 h-2 rounded-full flex-shrink-0 mt-1"
+                        style="background: conic-gradient({conicStops(srcs)})"
+                        title="Data source: {srcs.map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(', ')}"
+                      ></span>
+                    {/if}
+                  {/if}
+                  <a
+                    href={getNationLink(
+                      puppet.replace(/cte/i, "").trim(),
+                      "puppetPopup",
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-nation="true"
+                    data-nation-name={puppet.replace(/cte/i, "").trim()}
+                    class="text-gray-900 hover:text-gray-600 dark:text-gray-100 dark:hover:text-gray-400 no-underline hover:underline min-w-0 break-words"
+                    style="overflow-wrap: anywhere; word-break: break-word;"
+                  >
+                    {puppet}
+                  </a>
+                </span>
+              </div>
+            {/each}
+          </div>
+        {/each}
+        <div style="height: {bottomSpacerH}px" aria-hidden="true"></div>
 
         {#if $settingsStore.showSource && usedSources.length > 0}
           <!-- Legend for source colors -->
@@ -493,19 +737,16 @@
                 <div class="w-2 h-px bg-gray-400/50 my-1"></div>
               {/if}
 
-              <div
+              <button
+                type="button"
                 on:click|stopPropagation={() =>
                   scrollToSection(section.startIndex)}
-                on:keydown={(e) =>
-                  e.key === "Enter" && scrollToSection(section.startIndex)}
-                tabindex="0"
-                class="w-full text-center cursor-pointer hover:text-white text-gray-800 dark:text-gray-200 font-medium hover:font-bold transition-all select-none py-[1px] {section
+                class="w-full flex items-center justify-center text-center cursor-pointer hover:text-white text-gray-800 dark:text-gray-200 font-medium transition-colors select-none {section
                   .label.length > 1
                   ? 'text-[10px]'
                   : 'text-[11px]'}"
-                role="button"
-                aria-label="Scroll to {section.label}"
-                style="font-family: 'Noto Sans Mono', sans-serif; font-variation-settings: 'wdth' {section
+                aria-label="Scroll to {section.label} (item {section.startIndex + 1})"
+                style="height: {railBtnH}px; font-family: 'Noto Sans Mono', sans-serif; font-variation-settings: 'wdth' {section
                   .label.length > 1
                   ? 70
                   : 100}; line-height: 1.1;"
@@ -513,7 +754,7 @@
                 {section.label.length > 5
                   ? section.label.substring(0, 4) + ".."
                   : section.label}
-              </div>
+              </button>
             {/each}
           </div>
         </div>

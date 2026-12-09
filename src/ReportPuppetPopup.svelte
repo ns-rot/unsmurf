@@ -135,9 +135,14 @@
   }
 
   onMount(() => {
+    const opener = document.activeElement;
+    scrollContainer?.querySelector('input[type="checkbox"],input[type="radio"]')?.focus();
     const ro = new ResizeObserver(updateScrollIndicator);
     if (scrollContainer) ro.observe(scrollContainer);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (opener && opener !== document.body) opener.focus?.();
+    };
   });
 </script>
 
@@ -154,6 +159,9 @@
     on:click|stopPropagation
   >
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="report-popup-title"
       class="puppet-modal w-full bg-white dark:bg-gray-800 rounded-2xl shadow-2xl relative flex flex-col overflow-clip border border-gray-200 dark:border-gray-700 max-h-[75dvh]"
     >
       {#if submitted}
@@ -171,7 +179,7 @@
           class="flex-1 overflow-y-auto min-h-0"
         >
           <div class="px-5 py-4 border-b border-gray-200 dark:border-gray-700">
-            <h2 class="text-xl font-semibold font-sans text-gray-900 dark:text-gray-100">Report suspected puppets</h2>
+            <h2 id="report-popup-title" class="text-xl font-semibold font-sans text-gray-900 dark:text-gray-100">Report suspected puppets</h2>
           </div>
           <div class="px-5 py-4">
           <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
@@ -194,7 +202,8 @@
                       checked={entry.rawName === nationRawName || selected.has(entry.rawName)}
                       disabled={entry.rawName === nationRawName}
                       on:change={() => toggle(entry.rawName)}
-                      class="shrink-0 accent-gray-600 dark:accent-indigo-400 {entry.rawName === nationRawName ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}"
+                      aria-label={`Select ${entry.displayName}`}
+                      class="w-4 h-4 shrink-0 accent-gray-600 dark:accent-indigo-400 {entry.rawName === nationRawName ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}"
                     />
                     <input
                       type="radio"
@@ -203,7 +212,8 @@
                       checked={mainNation === entry.rawName}
                       disabled={entry.rawName !== nationRawName && !selected.has(entry.rawName)}
                       on:change={() => setMain(entry.rawName)}
-                      class="shrink-0 accent-gray-600 dark:accent-indigo-400 {entry.rawName !== nationRawName && !selected.has(entry.rawName) ? 'cursor-not-allowed opacity-30' : 'cursor-pointer'}"
+                      aria-label={`Main suspected puppetmaster: ${entry.displayName}`}
+                      class="w-4 h-4 shrink-0 accent-gray-600 dark:accent-indigo-400 {entry.rawName !== nationRawName && !selected.has(entry.rawName) ? 'cursor-not-allowed opacity-30' : 'cursor-pointer'}"
                     />
                     <span class="flex-1 min-w-0 truncate {entry.rawName === nationRawName ? 'text-gray-900 dark:text-gray-100 font-bold' : 'text-gray-900 dark:text-gray-100 font-medium'}">
                       {entry.displayName}
@@ -270,7 +280,7 @@
   </div>
 
   {#if disableToast}
-    <div class="fixed left-1/2 bottom-8 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 text-sm font-medium shadow-xl transition-all">
+    <div role="status" aria-live="polite" class="fixed left-1/2 bottom-8 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 text-sm font-medium shadow-xl transition-all">
       Please select at least one trade partner
     </div>
   {/if}

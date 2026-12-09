@@ -54,10 +54,28 @@
     return { total, segments };
   }
 
-  function copyToClipboard(data) {
-    if (!data || data.length === 0) return;
+  async function copyToClipboard(data) {
+    if (!data || data.length === 0) return false;
     const names = data.map((item) => item[2]).join("\n");
-    navigator.clipboard.writeText(names);
+    try {
+      await navigator.clipboard.writeText(names);
+      return true;
+    } catch {
+      // Fallback for contexts without the async Clipboard API (older
+      // Safari, non-secure origins, denied permission).
+      const ta = document.createElement("textarea");
+      ta.value = names;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch {}
+      ta.remove();
+      return ok;
+    }
   }
 
   $: distributions = showDistribution
@@ -81,7 +99,7 @@
 {#each tables as { key, title, data, allTimeCount }}
   <div>
     {#if loading}
-      <LoadingTable {title} content="Loading data..." />
+      <LoadingTable {title} content="Loading data..." minHeight="300px" />
     {:else}
       {#if distributions[key]}
         {@const dist = distributions[key]}
@@ -122,7 +140,9 @@
         increment={10}
         columns={makeTallyColumns(data)}
         rows={makeTallyRows(data)}
-        onCopy={() => copyToClipboard(data)}
+        onCopy={data.length
+          ? (indices) => copyToClipboard(Array.isArray(indices) ? indices.map((i) => data[i]) : data)
+          : null}
         {filterLabel}
         {filterTitle}
         {allTimeCount}

@@ -122,6 +122,10 @@ export function formatNationName(name) {
 
   const result = `<span style="hyphens: manual; -webkit-hyphens: manual; hyphenate-character: '↵'; -webkit-hyphenate-character: '↵'; overflow-wrap: break-word;">${styled}</span>`;
   nameFormatCache.set(cacheKey, result);
+  // Bound growth over a long session: evict oldest (insertion order).
+  while (nameFormatCache.size > 8000) {
+    nameFormatCache.delete(nameFormatCache.keys().next().value);
+  }
   return result;
 }
 
@@ -160,11 +164,4 @@ export function formatLargeNumber(value) {
     return `${(value / 1000).toFixed(1)}K`;
   }
   return value;
-}
-
-export function redirectToPage() {
-  if (!nationId.trim()) {
-    alert('Please enter a nation name.');
-    return;
-  }
 }

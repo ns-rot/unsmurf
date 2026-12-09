@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from "svelte";
+  import { onMount, onDestroy } from "svelte";
   import { settingsStore } from "./settingsStore";
   import { formatLargeNumber } from "./settingsUtils.js";
   import {
@@ -38,6 +38,10 @@
   let searchQuery = "";
   let showTableSearch = false;
   let filteredIndices = null; // null = unfiltered (identity mapping)
+  let debouncedLocalTerm = "";
+  let debouncedGlobalTerm = "";
+  let searchDebounceTimer = null;
+  let prevRowsKey = undefined;
   let filteredCount = 0;
   let baseCount = 0;
   let factoryMode = false;
@@ -59,6 +63,24 @@
   let visibleEnd = 0;
   let effectiveCount = 0;
   let visibleRows = [];
+  let copied = false;
+  let copyTimer = null;
+
+  async function handleCopyClick() {
+    // Copy respects the active filter (per-table search and the global
+    // results filter): hand the handler the filtered row indices, not
+    // just the currently rendered window. Handlers that ignore arguments
+    // keep working unchanged.
+    const indices = filteredIndices ?? Array.from({ length: baseCount }, (_, i) => i);
+    const result = await onCopy?.(indices);
+    if (result !== false) {
+      copied = true;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { copied = false; }, 1600);
+    }
+  }
+
+  onDestroy(() => clearTimeout(copyTimer));
   let tableEl;
   let rootEl;
   let relativeDates = false;
@@ -80,7 +102,7 @@
   // for giant datasets this is an O(rows) regex pass over every cell plus a
   // retained string per row, paid on every rows change even with no search.
   // Arguments are passed explicitly so Svelte tracks every input.
-  $: searchDocuments = (normalizeSearchText(searchQuery) || normalizeSearchText(globalSearch))
+  $: searchDocuments = (debouncedLocalTerm || debouncedGlobalTerm)
     ? buildSearchDocuments(rows, baseCount, getRow, getSearchDocument, factoryMode)
     : [];
   $: localSearchTerm = normalizeSearchText(searchQuery);
@@ -89,13 +111,32 @@
     previousGlobalSearch = globalSearchTerm;
     visibleCount = defaultRows;
   }
-  $: filteredIndices = (localSearchTerm || globalSearchTerm)
+  // Debounce filter terms so per-keystroke work is one cached-documents
+  // scan, not a full document rebuild per character.
+  $: {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      debouncedLocalTerm = localSearchTerm;
+      debouncedGlobalTerm = globalSearchTerm;
+    }, 120);
+  }
+  // A new data source (rowsKey change / new nation) resets expansion and
+  // the per-table search so they don't leak across datasets.
+  $: if (rowsKey !== prevRowsKey) {
+    const first = prevRowsKey !== undefined;
+    prevRowsKey = rowsKey;
+    if (first) {
+      visibleCount = defaultRows;
+      searchQuery = "";
+    }
+  }
+  $: filteredIndices = (debouncedLocalTerm || debouncedGlobalTerm)
     ? (() => {
         const out = [];
         for (let index = 0; index < searchDocuments.length; index++) {
           const document = searchDocuments[index] ?? "";
-          if ((!localSearchTerm || document.includes(localSearchTerm)) &&
-              (!globalSearchTerm || document.includes(globalSearchTerm))) {
+          if ((!debouncedLocalTerm || document.includes(debouncedLocalTerm)) &&
+              (!debouncedGlobalTerm || document.includes(debouncedGlobalTerm))) {
             out.push(index);
           }
         }
@@ -120,16 +161,28 @@
   }
 
   function buildSearchDocuments(sourceRows, count, getRowFn, getSearchDocumentFn, isFactory) {
+    // Documents depend only on the data source, not the search term:
+    // cache them in metrics keyed by source identity so typing costs one
+    // includes-scan over cached strings instead of a rebuild per keystroke.
+    const m = getMetrics();
+    const cacheKey = isFactory ? rowsKey : sourceRows;
+    if (cacheKey && m.searchDocsKey === cacheKey && m.searchDocs) return m.searchDocs;
+    let docs;
     if (isFactory) {
-      const docs = new Array(count);
+      docs = new Array(count);
       for (let i = 0; i < count; i++) {
         docs[i] = normalizeSearchText(
           getSearchDocumentFn ? getSearchDocumentFn(i) : searchTextFromRow(getRowFn(i))
         );
       }
-      return docs;
+    } else {
+      docs = sourceRows.map((row) => normalizeSearchText(searchTextFromRow(row)));
     }
-    return sourceRows.map((row) => normalizeSearchText(searchTextFromRow(row)));
+    if (cacheKey) {
+      m.searchDocsKey = cacheKey;
+      m.searchDocs = docs;
+    }
+    return docs;
   }
 
   // Metrics live outside Svelte's reactive graph. Pretext handles are opaque
@@ -150,6 +203,9 @@
         offsets: new Float64Array(1),
         widths: [],
         count: 0,
+        heightsKey: null,
+        searchDocs: null,
+        searchDocsKey: null,
       };
       metricsStore.set(metricsToken, m);
     }
@@ -459,6 +515,9 @@
       m.offsets = new Float64Array(1);
       m.widths = [];
       m.count = 0;
+      m.heightsKey = null;
+      m.searchDocs = null;
+      m.searchDocsKey = null;
     }
 
     for (let i = m.blocks.length; i < count; i++) {
@@ -468,12 +527,17 @@
 
     const widths = computeWidths(count, m);
     m.widths = widths;
+    // Heights only depend on (blocks, widths): when widths are unchanged,
+    // reuse already-measured rows and only measure newly expanded ones
+    // instead of re-wrapping every row on every rebuild.
+    const widthsKey = widths.join(",");
+    const prevMeasured = m.heightsKey === widthsKey ? Math.min(m.count || 0, count) : 0;
     m.count = count;
     m.heights = ensureTypedArray(m.heights, count, Int32Array);
     m.offsets = ensureTypedArray(m.offsets, count + 1, Float64Array);
-    m.offsets[0] = 0;
-    let offset = 0;
-    for (let i = 0; i < count; i++) {
+    if (prevMeasured === 0) m.offsets[0] = 0;
+    let offset = prevMeasured ? m.offsets[prevMeasured] : 0;
+    for (let i = prevMeasured; i < count; i++) {
       let maxLines = 1;
       const cells = m.blocks[i];
       for (let ci = 0; ci < cells.length; ci++) {
@@ -491,6 +555,7 @@
       offset += height;
       m.offsets[i + 1] = offset;
     }
+    m.heightsKey = widthsKey;
 
     effectiveCount = count;
     colWidths = widths;
@@ -733,7 +798,7 @@
         aria-label={`${showTableSearch ? "Hide" : "Show"} search for ${title || "this table"}`}
         aria-expanded={showTableSearch}
         title={showTableSearch ? "Hide table search" : "Search this table"}
-        class="inline-flex size-7 items-center justify-center rounded-full border border-gray-300 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-200 hover:text-gray-800 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-100 {searchQuery.trim() ? 'text-blue-600 dark:text-blue-400' : ''}"
+        class="inline-flex size-8 items-center justify-center rounded-full border border-gray-300 bg-white text-gray-500 shadow-sm transition-colors hover:bg-gray-200 hover:text-gray-800 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-100 {searchQuery.trim() ? 'text-blue-600 dark:text-blue-400' : ''}"
       >
         {#if showTableSearch}
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4" aria-hidden="true">
@@ -757,7 +822,7 @@
         on:input={() => { visibleCount = defaultRows; }}
         placeholder="Filter this table"
         aria-label={`Filter ${title || "results"}`}
-        class="min-w-0 flex-1 h-9 rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-1.5 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500"
+        class="min-w-0 flex-1 h-[42px] rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-base text-gray-900 dark:text-gray-100 placeholder-gray-400 shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500"
       />
     </div>
   {/if}
@@ -866,6 +931,23 @@
         <tr class="table-spacer-row bg-transparent border-none" aria-hidden="true">
           <td colspan={columns.length} style={`height:${bottomSpacer}px`}></td>
         </tr>
+
+        {#if filteredCount === 0}
+          <tr class="table-dummy-row">
+            <td
+              colspan={columns.length}
+              class="px-3 py-8 text-center text-sm text-gray-500 dark:text-gray-400 bg-white dark:bg-gray-800 rounded-t-lg rounded-b-lg"
+            >
+              {#if localSearchTerm || globalSearchTerm}
+                No rows match the filter.
+              {:else if isFiltered}
+                No rows in this range.
+              {:else}
+                No data.
+              {/if}
+            </td>
+          </tr>
+        {/if}
       </tbody>
     </table>
   </div>
@@ -894,38 +976,41 @@
       {#if visibleCount < filteredCount}
         <button
           on:click={showMore}
-          aria-label="Show More"
-          class="bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 size-6
+          aria-label={`Show more rows in ${title || "this table"}`}
+          title="Show more rows"
+          class="bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 size-8
             rounded-full hover:bg-gray-900 dark:hover:bg-gray-100 focus:outline-none
             transition flex items-center justify-center"
         >
-          <img src="./icons/arrow_down.svg" alt="Show More" class="size-5 dark:invert" />
+          <img src="./icons/arrow_down.svg" alt="" class="size-5 dark:invert" />
         </button>
       {/if}
       <!-- Show All Button -->
       {#if visibleCount + defaultRows < filteredCount}
         <button
           on:click={showAll}
-          aria-label="Show All"
-          class="bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 size-6
+          aria-label={`Show all rows in ${title || "this table"}`}
+          title="Show all rows"
+          class="bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 size-8
             rounded-full hover:bg-gray-900 dark:hover:bg-gray-100 focus:outline-none
             transition flex items-center justify-center"
         >
-          <img src="./icons/arrows_down.svg" alt="Show More" class="size-5 dark:invert" />
+          <img src="./icons/arrows_down.svg" alt="" class="size-5 dark:invert" />
         </button>
       {/if}
       <!-- Collapse Button -->
       {#if visibleCount > defaultRows}
         <button
           on:click={collapse}
-          aria-label="Collapse"
-          class="bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 size-6
+          aria-label={`Collapse rows in ${title || "this table"}`}
+          title="Collapse rows"
+          class="bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 size-8
             rounded-full hover:bg-gray-900 dark:hover:bg-gray-100 focus:outline-none
             transition flex items-center justify-center"
         >
           <img
             src="./icons/arrows_down.svg"
-            alt="Collapse"
+            alt=""
             class="size-5 transform rotate-180 dark:invert"
           />
         </button>
@@ -934,14 +1019,18 @@
 
     {#if onCopy}
       <button
-        on:click={onCopy}
-        aria-label="Copy List"
-        title="Copy List"
-        class="bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 size-6
+        on:click={handleCopyClick}
+        aria-label={copied ? "Copied" : "Copy List"}
+        title={copied ? "Copied!" : "Copy List"}
+        class="bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900 size-8
           rounded-full hover:bg-gray-900 dark:hover:bg-gray-100 focus:outline-none
           transition flex items-center justify-center ml-1"
       >
-        <img src="./icons/copy.svg" alt="Copy List" class="size-4 dark:invert" />
+        {#if copied}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true"><path d="M20 6L9 17l-5-5" /></svg>
+        {:else}
+          <img src="./icons/copy.svg" alt="" class="size-4 dark:invert" />
+        {/if}
       </button>
     {/if}
   </div>

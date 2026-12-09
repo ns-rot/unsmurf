@@ -12,6 +12,8 @@
     aggregatePanelData,
     computeDotRadius,
     computeDotAlpha,
+    maxBucketCount,
+    dotLegendCounts,
     niceCeil,
     getSeasonReleaseMarkers,
     getSeasonReleaseTs,
@@ -39,7 +41,7 @@
   // the nation page, "plotScaleCard" on the card page).
   export let scaleSettingKey = "plotScaleNation";
 
-  const SIZE_KEY_COUNTS = [1, 10, 100];
+
 
   let showVolume = true;
   let showValue = true;
@@ -82,31 +84,56 @@
 
   $: isDark = $settingsStore.theme === "dark" || ($settingsStore.theme === "system" && systemDark);
   $: isMidnight = isDark && $settingsStore.midnightMode;
-  $: palette = getRarityPalette(isDark, isMidnight, {
-    redEpics: $settingsStore.redEpics,
-    rainbowLegs: $settingsStore.rainbowLegs,
-  });
+  // Memoize derived objects by their primitive inputs only, so unrelated
+  // settings writes don't churn identities and retrigger the expensive
+  // prepare/aggregate passes downstream.
+  let paletteCache = { key: null, value: null };
+  $: palette = (() => {
+    const key = [isDark, isMidnight, $settingsStore.redEpics, $settingsStore.rainbowLegs].join("|");
+    if (paletteCache.key !== key) {
+      paletteCache = {
+        key,
+        value: getRarityPalette(isDark, isMidnight, {
+          redEpics: $settingsStore.redEpics,
+          rainbowLegs: $settingsStore.rainbowLegs,
+        }),
+      };
+    }
+    return paletteCache.value;
+  })();
 
-  $: resolveMaster = $settingsStore.dataFetched
-    ? (name) => findPuppetmaster(name)?.master || name
-    : null;
+  let cachedResolveMaster = null;
+  $: resolveMaster = (() => {
+    if (!$settingsStore.dataFetched) {
+      cachedResolveMaster = null;
+      return null;
+    }
+    if (!cachedResolveMaster) {
+      cachedResolveMaster = (name) => findPuppetmaster(name)?.master || name;
+    }
+    return cachedResolveMaster;
+  })();
 
   $: partnerGroupMode = $settingsStore.section || "puppets";
+  let partnerResolverCache = { key: null, value: null };
   $: resolvePartnerGroup = (() => {
+    const key = `${partnerGroupMode}|${$settingsStore.dataFetched ? 1 : 0}`;
+    if (partnerResolverCache.key === key) return partnerResolverCache.value;
+    let value = null;
     if (partnerGroupMode === "puppets" && $settingsStore.dataFetched) {
-      return (rawName) => {
+      value = (rawName) => {
         const norm = rawName.toLowerCase().replace(/\s+/g, "_");
         const master = findPuppetmaster(norm)?.master || rawName;
         return { key: master.toLowerCase().replace(/\s+/g, "_"), label: master };
       };
-    }
-    if (partnerGroupMode === "similar-name") {
-      return (rawName) => {
+    } else if (partnerGroupMode === "similar-name") {
+      value = (rawName) => {
         const normKey = normalizeName(rawName);
         return { key: String(normKey || rawName).toLowerCase(), label: null };
       };
     }
-    return null;
+    partnerResolverCache = { key, value };
+    return value;
   })();
 
   $: prepared = prepareNationTrades(buys, sells, resolveMaster);
@@ -139,6 +166,17 @@
     scaleMode,
     resolvePartnerGroup,
   });
+
+  // Dynamic dot scaling reference: largest bucket count in view. Small
+  // traders keep the historical absolute scale; giants rescale so dots
+  // don't all saturate at max radius and merge into a blob.
+  $: dotRefCount = maxBucketCount(
+    outboundAgg.paidBuckets,
+    outboundAgg.giftBuckets,
+    inboundAgg.paidBuckets,
+    inboundAgg.giftBuckets
+  );
+  $: legendCounts = dotLegendCounts(dotRefCount);
 
   // MV graphs at rarity junk values before it becomes calculable and can
   // sit far above every trade price; the MV values inside the visible
@@ -226,7 +264,7 @@
 
 <div class={showHeaders ? "mt-6" : ""}>
   {#if loading}
-    <LoadingTable title="Trade Activity" content="Loading data..." />
+    <LoadingTable title="Trade Activity" content="Loading data..." minHeight="340px" />
   {:else if hasAnyRecords}
     {#if showHeaders}
       <h2 class="text-xl font-semibold font-sans mt-2 mb-2 text-gray-800 dark:text-gray-200">
@@ -234,6 +272,11 @@
       </h2>
     {/if}
 
+    {#if outboundAgg.paidTotal + outboundAgg.giftTotal + inboundAgg.paidTotal + inboundAgg.giftTotal === 0}
+      <div class="rounded-xl bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 px-4 py-10 text-center text-sm text-gray-500 dark:text-gray-400">
+        No trades in this window.
+      </div>
+    {:else}
     <!-- Separate Sent/Sold and Received/Purchased Plots -->
     <div class="grid grid-cols-1 {showOutbound && showInbound ? 'lg:grid-cols-2' : ''} gap-2.5 md:gap-4">
       {#if showOutbound}
@@ -258,6 +301,7 @@
           {sharedMaxVolume}
           {sharedMaxValue}
           {sharedMaxBank}
+          dotReferenceCount={dotRefCount}
           {palette}
           {isDark}
           {isMidnight}
@@ -298,6 +342,7 @@
           {sharedMaxVolume}
           {sharedMaxValue}
           {sharedMaxBank}
+          dotReferenceCount={dotRefCount}
           {palette}
           {isDark}
           {isMidnight}
@@ -326,6 +371,7 @@
             {@const active = scaleMode === id}
             <button
               type="button"
+              aria-pressed={active}
               on:click={() => { scaleMode = id; }}
               class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold transition-all {active
                 ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow-sm'
@@ -342,6 +388,7 @@
           <div class="flex items-center gap-3">
             <button
               type="button"
+              aria-pressed={showVolume}
               on:click={() => { showVolume = !showVolume; }}
               class="inline-flex items-center gap-1.5 transition focus:outline-none {showVolume
                 ? 'text-gray-600 dark:text-gray-300'
@@ -353,6 +400,7 @@
 
             <button
               type="button"
+              aria-pressed={showValue}
               on:click={() => { showValue = !showValue; }}
               class="inline-flex items-center gap-1.5 transition focus:outline-none {showValue
                 ? 'text-gray-600 dark:text-gray-300'
@@ -375,8 +423,8 @@
         {/if}
 
         <div class="flex items-center gap-2 text-[11px] text-gray-400 dark:text-gray-500 tabular-nums">
-          {#each SIZE_KEY_COUNTS as sampleCount}
-            {@const r = computeDotRadius(sampleCount)}
+          {#each legendCounts as sampleCount}
+            {@const r = computeDotRadius(sampleCount, dotRefCount)}
             {@const a = computeDotAlpha(sampleCount, isDark, isMidnight)}
             <span class="inline-flex items-center gap-1">
               <span
@@ -388,6 +436,11 @@
           {/each}
         </div>
       </div>
+    </div>
+    {/if}
+  {:else}
+    <div class="rounded-xl bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 px-4 min-h-[200px] flex items-center justify-center text-sm text-gray-500 dark:text-gray-400">
+      No trades in this window.
     </div>
   {/if}
 </div>

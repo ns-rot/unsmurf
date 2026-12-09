@@ -75,7 +75,7 @@
   ] as { title, columns, subset, kind, role, context, allTimeCount }}
     <div>
       {#if loading}
-        <LoadingTable {title} content="Loading data..." />
+        <LoadingTable {title} content="Loading data..." minHeight="420px" />
       {:else}
         <CollapsibleTable
           {title}

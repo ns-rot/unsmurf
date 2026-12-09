@@ -3,7 +3,7 @@
   import { settingsStore, resetSettings } from "./settingsStore.js";
   import LinkSelect from "./LinkSelect.svelte";
   import { fetchSheets } from "./sheetFetch.js";
-  import { refillRandomCandidates } from "./dataUtils.js";
+  import { refillRandomCandidates, randomCandidateCount } from "./dataUtils.js";
   import { clearTradeBuckets } from "./tradeCache.js";
 
   export let showConfig = false; // ✅ Prop to control visibility
@@ -19,6 +19,11 @@
   let clearing = null; // 'all' | 'sheets' | 'trades' | 'random' | null
   let cleared = null;  // which action just succeeded
   let showResetConfirm = false;
+  let resetCancelBtn = null;
+
+  $: if (showResetConfirm) {
+    tick().then(() => resetCancelBtn?.focus());
+  }
   let settingsScrollContainer;
   let observedSettingsScrollContainer;
   let settingsResizeObserver;
@@ -38,6 +43,24 @@
     tick().then(updateSettingsScrollIndicator);
   }
 
+  // Dialog focus management: remember the opener, focus the first control
+  // on open, restore focus on close.
+  let wasConfigOpen = false;
+  let lastFocusedElement = null;
+  $: if (showConfig && !wasConfigOpen) {
+    wasConfigOpen = true;
+    lastFocusedElement = document.activeElement;
+    tick().then(() => {
+      const first = settingsScrollContainer?.querySelector(
+        'button:not([disabled]),input:not([disabled]),select,textarea,a[href],[tabindex]:not([tabindex="-1"])'
+      );
+      first?.focus();
+    });
+  } else if (!showConfig && wasConfigOpen) {
+    wasConfigOpen = false;
+    lastFocusedElement?.focus?.();
+  }
+
   $: if (settingsResizeObserver && settingsScrollContainer !== observedSettingsScrollContainer) {
     if (observedSettingsScrollContainer) {
       settingsResizeObserver.unobserve(observedSettingsScrollContainer);
@@ -52,8 +75,15 @@
 
   onMount(() => {
     const handleResize = () => updateSettingsScrollIndicator();
+    const handleKeydown = (e) => {
+      if (e.key === "Escape") {
+        if (showResetConfirm) cancelReset();
+        else if (showConfig) closeConfig();
+      }
+    };
 
     window.addEventListener("resize", handleResize);
+    window.addEventListener("keydown", handleKeydown);
 
     if (typeof ResizeObserver !== "undefined") {
       settingsResizeObserver = new ResizeObserver(updateSettingsScrollIndicator);
@@ -61,15 +91,20 @@
 
     return () => {
       window.removeEventListener("resize", handleResize);
+      window.removeEventListener("keydown", handleKeydown);
       settingsResizeObserver?.disconnect();
     };
   });
 
   function clearLocalStorageKeys(prefix) {
-    // On the beta deploy, physical keys carry a `beta_` prefix (see the
-    // Storage patch in index.html), so match both forms.
+    // Object.keys yields *physical* keys (beta_ prefixed on the beta
+    // deploy), while the patched removeItem prepends beta_ again — so
+    // strip one beta_ prefix to get the logical key and remove that,
+    // letting the patch re-add it. (Removing the physical key directly
+    // would target a double-prefixed no-op key on beta.)
     Object.keys(localStorage).forEach((key) => {
-      if (key.startsWith(prefix) || key.startsWith(`beta_${prefix}`)) localStorage.removeItem(key);
+      const logical = key.startsWith("beta_") ? key.slice(5) : key;
+      if (logical.startsWith(prefix)) localStorage.removeItem(logical);
     });
   }
 
@@ -144,9 +179,13 @@
     clearing = 'random';
     try {
       clearLocalStorageKeys("unsmurf_random_state");
-      while (!(await refillRandomCandidates())) {
-        // keep fetching until we get candidates or run out of days
-      }
+      // Keep fetching pages until candidates materialize, days run out,
+      // or the network errors (previously this looped forever on error).
+      let status;
+      do {
+        status = await refillRandomCandidates();
+      } while (status === "ok" && randomCandidateCount() === 0);
+      if (status === "error") throw new Error("random refill failed");
       flashCleared('random');
     } catch (e) {
       console.error("Failed to clear random list:", e);
@@ -159,9 +198,13 @@
 {#if showConfig}
     <div
       class="fixed inset-0 bg-gray-800 bg-opacity-50 dark:bg-black dark:bg-opacity-70 z-50 flex justify-center items-center backdrop-blur-sm transition-all"
+      on:click|self={closeConfig}
     >
       <div class="w-full max-w-2xl flex flex-col items-center gap-2 px-4 sm:px-0">
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
         class="settings-modal w-full bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 rounded-2xl shadow-2xl relative max-h-[80dvh] flex flex-col overflow-clip border border-gray-200 dark:border-gray-700"
       >
       <div
@@ -170,7 +213,7 @@
         class="flex-1 overflow-y-auto min-h-0"
       >
       <div class="px-5 py-4 border-b border-gray-200 dark:border-gray-700">
-        <h2 class="text-2xl font-bold text-gray-900 dark:text-gray-100">
+        <h2 id="settings-title" class="text-2xl font-bold text-gray-900 dark:text-gray-100">
           Settings
         </h2>
       </div>
@@ -192,10 +235,14 @@
             Group tally table nations
           </p>
         <div
+          role="group"
+          aria-label="Group tally table nations"
           class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-full"
         >
           {#each ["puppets", "similar-name", "none"] as option}
             <button
+              type="button"
+              aria-pressed={$settingsStore.section === option}
               on:click={() =>
                 settingsStore.update((s) => ({ ...s, section: option }))}
               class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all {$settingsStore.section ===
@@ -219,10 +266,14 @@
               Default date display
             </p>
             <div
+              role="group"
+              aria-label="Default date display"
               class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-full"
             >
               {#each ["absolute", "relative"] as option}
                 <button
+                  type="button"
+                  aria-pressed={$settingsStore.dateFormat === option}
                   on:click={() =>
                     settingsStore.update((s) => ({ ...s, dateFormat: option }))}
                   class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all {$settingsStore.dateFormat ===
@@ -242,10 +293,14 @@
               Name sorting
             </p>
             <div
+              role="group"
+              aria-label="Name sorting"
               class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-full"
             >
               {#each ["classic", "natural", "context"] as option}
                 <button
+                  type="button"
+                  aria-pressed={$settingsStore.sortMode === option}
                   on:click={() =>
                     settingsStore.update((s) => ({ ...s, sortMode: option }))}
                   class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all {$settingsStore.sortMode ===
@@ -319,10 +374,14 @@
                 {scaleLabel}
               </p>
               <div
+                role="group"
+                aria-label={scaleLabel}
                 class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-full"
               >
                 {#each ["log", "linear"] as option}
                   <button
+                    type="button"
+                    aria-pressed={$settingsStore[scaleKey] === option}
                     on:click={() =>
                       settingsStore.update((s) => ({ ...s, [scaleKey]: option }))}
                     class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all {$settingsStore[scaleKey] ===
@@ -379,10 +438,14 @@
               Theme
             </p>
             <div
+              role="group"
+              aria-label="Theme"
               class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-full"
             >
               {#each ["light", "system", "dark"] as option}
                 <button
+                  type="button"
+                  aria-pressed={$settingsStore.theme === option}
                   on:click={() =>
                     settingsStore.update((s) => ({ ...s, theme: option }))}
                   class="flex-1 py-1.5 rounded-full text-[11px] font-bold uppercase transition-all {$settingsStore.theme ===
@@ -631,6 +694,8 @@
               Clear and refetch cached puppet and CTE data.
             </p>
             <button
+              type="button"
+              aria-label="Clear puppet sheets cache"
               on:click={clearSheets}
               disabled={clearing}
               class="shrink-0 px-5 py-2 rounded-full border border-red-300 dark:border-red-700/50 text-red-600 dark:text-red-400 hover:bg-red-500 hover:text-white dark:hover:bg-red-500 dark:hover:text-white transition-all disabled:opacity-50 font-bold text-sm"
@@ -651,6 +716,8 @@
               Clear all cached trade lookups.
             </p>
             <button
+              type="button"
+              aria-label="Clear trade cache"
               on:click={clearTradeCache}
               disabled={clearing}
               class="shrink-0 px-5 py-2 rounded-full border border-red-300 dark:border-red-700/50 text-red-600 dark:text-red-400 hover:bg-red-500 hover:text-white dark:hover:bg-red-500 dark:hover:text-white transition-all disabled:opacity-50 font-bold text-sm"
@@ -671,6 +738,8 @@
               Clear the cached random nation queue.
             </p>
             <button
+              type="button"
+              aria-label="Clear random nation queue"
               on:click={clearRandomList}
               disabled={clearing}
               class="shrink-0 px-5 py-2 rounded-full border border-red-300 dark:border-red-700/50 text-red-600 dark:text-red-400 hover:bg-red-500 hover:text-white dark:hover:bg-red-500 dark:hover:text-white transition-all disabled:opacity-50 font-bold text-sm"
@@ -723,16 +792,23 @@
       {#if showResetConfirm}
         <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" on:click={cancelReset}>
           <div class="mx-4 flex flex-col items-center gap-2" on:click|stopPropagation>
-            <div class="bg-white dark:bg-gray-800 midnight:!bg-black rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700 midnight:!border-gray-600 max-w-sm w-full overflow-clip">
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="reset-confirm-title"
+              aria-describedby="reset-confirm-desc"
+              class="bg-white dark:bg-gray-800 midnight:!bg-black rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700 midnight:!border-gray-600 max-w-sm w-full overflow-clip"
+            >
               <div class="px-8 py-6">
-                <h3 class="text-lg font-bold text-gray-900 dark:text-gray-100">Reset Settings?</h3>
-                <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                <h3 id="reset-confirm-title" class="text-lg font-bold text-gray-900 dark:text-gray-100">Reset Settings?</h3>
+                <p id="reset-confirm-desc" class="text-sm text-gray-500 dark:text-gray-400 mt-1">
                   This will restore all settings to their default values and cannot be undone.
                 </p>
               </div>
             </div>
             <div class="flex items-center justify-between gap-2 w-full">
               <button
+                bind:this={resetCancelBtn}
                 on:click={cancelReset}
                 class="font-bold py-3 px-8 rounded-full transition bg-white dark:bg-gray-800 midnight:!bg-black midnight:!border midnight:!border-gray-700 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300"
               >

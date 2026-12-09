@@ -10,16 +10,59 @@ import {
 } from "./settingsUtils.js";
 import { useSettings } from "./settingsStore.js";
 import { createVersionedStorage } from "./storageUtils.js";
-import { nationTradesBucket, cardTradesBucket } from "./tradeCache.js";
-import { findRollingAverageAt, pickRandomSeason, roundAvg } from "./tradePlotUtils.js";
+import { nationTradesBucket, cardTradesBucket, sincetimeForWatermark } from "./tradeCache.js";
+import { findRollingAverageAt, pickRandomSeason, roundAvg, getSeasonReleaseTs } from "./tradePlotUtils.js";
 import {
   findPuppetmaster,
   isNationCurrent,
   puppetMasterCache,
   masterToPuppetsCache,
+  puppetDataGeneration,
 } from "./sheetFetch.js";
 
+// Memoization for the expensive aggregations below. Callers pass derived
+// arrays (visibleBuys/visibleTrades) whose identity is stable across
+// unrelated settings changes, so keying on array identity + the handful
+// of settings fields each computation actually reads (plus the puppet
+// data generation, which changes grouping results when sheets reload)
+// lets theme/dateFormat/link-template edits skip seconds of recompute on
+// giant datasets while never serving stale groupings.
+const tallyCache = new WeakMap();
+const giftFlowCache = new WeakMap();
+
+function tallyCacheKey(roleKey, isTrade, context, settings) {
+  return [
+    roleKey,
+    isTrade ? 1 : 0,
+    context,
+    settings.section,
+    settings.showCTE ? 1 : 0,
+    settings.enableCTELink ? 1 : 0,
+    settings.linkTypeCTE,
+    settings.linkTypeTallySent,
+    settings.linkTypeTallyReceived,
+    settings.customLinkTemplate,
+    puppetDataGeneration,
+  ].join("|");
+}
+
 export function tallyCounts(trades, roleKey, isTrade, context) {
+  if (Array.isArray(trades)) {
+    let byKey = tallyCache.get(trades);
+    if (!byKey) {
+      byKey = new Map();
+      tallyCache.set(trades, byKey);
+    }
+    const key = tallyCacheKey(roleKey, isTrade, context, useSettings());
+    if (byKey.has(key)) return byKey.get(key);
+    const result = tallyCountsUncached(trades, roleKey, isTrade, context);
+    byKey.set(key, result);
+    return result;
+  }
+  return tallyCountsUncached(trades, roleKey, isTrade, context);
+}
+
+function tallyCountsUncached(trades, roleKey, isTrade, context) {
   const tally = {};
   const rawToNormalizedMap = {};
   const settings = useSettings();
@@ -127,7 +170,19 @@ export function setQueryParam(name, value) {
 // `options.onUpdate(freshResult)` once background revalidation lands.
 async function fetchTradesArray(url) {
   const response = await fetch(url);
-  if (!response.ok) throw new Error(`Failed to fetch trades (${response.status})`);
+  if (!response.ok) {
+    // Maki answers zero-result selections on /api/trades with HTTP 500 and
+    // this exact body (its handler reads `.count` off an undefined aggregate
+    // row) instead of {"trades":[]} — verified live for buyer/seller/card
+    // queries matching nothing. That is an empty result, not a failure:
+    // treat it as [] so empty nations/cards show their empty state rather
+    // than an error banner. Any other 500 still throws.
+    if (response.status === 500) {
+      const bodyText = await response.text().catch(() => "");
+      if (bodyText.includes("reading 'count'")) return [];
+    }
+    throw new Error(`Failed to fetch trades (${response.status})`);
+  }
   const data = await response.json();
   if (!Array.isArray(data?.trades)) {
     throw new Error("Unexpected trades response: missing trades array");
@@ -180,12 +235,20 @@ export async function fetchData(role, nationId, forceRefresh = false, options = 
 // Fetch all trades for a single card (card_id + season) from the Maki API.
 export async function fetchCardData(cardId, season, forceRefresh = false, options = {}) {
   const baseUrl = `https://maki.kractero.com/api/trades?limit=-1&cardid=${encodeURIComponent(cardId)}&season=${encodeURIComponent(season)}&category=All&sortval=Timestamp&sortorder=Desc`;
+  // Card queries are Maki's slow path (~3-4s even for tiny results, vs ~1s
+  // for nation queries). Bounding full fetches by season start (minus a
+  // 7-day buffer, covering any release-timestamp discrepancy) measured
+  // 27-51% faster with identical counts — every trade of a season is
+  // necessarily after its release. Delta syncs keep their own sincetime.
+  const seasonReleaseTs = getSeasonReleaseTs(season);
+  const seasonSince = seasonReleaseTs == null ? null : sincetimeForWatermark(seasonReleaseTs, 7);
+  const fullUrl = seasonSince ? `${baseUrl}&sincetime=${encodeURIComponent(seasonSince)}` : baseUrl;
   try {
     const result = await cardTradesBucket.fetchThrough(`${cardId}_${season}`, {
       forceRefresh,
       fullRefresh: !!options.fullRefresh,
       onUpdate: adaptTradeOnUpdate(options),
-      loadFull: () => fetchTradesArray(baseUrl),
+      loadFull: () => fetchTradesArray(fullUrl),
       loadDelta: (since) => fetchTradesArray(`${baseUrl}&sincetime=${encodeURIComponent(since)}`),
     });
     return tradeFetchResult(result);
@@ -195,22 +258,43 @@ export async function fetchCardData(cardId, season, forceRefresh = false, option
   }
 }
 
+// Session memo for Nagi card-metadata lookups: the same card is resolved
+// repeatedly across views/season switches, and metadata is effectively
+// immutable within a session (5-minute TTL bounds staleness when a new
+// season launches mid-session). Rejections evict immediately.
+const nagiMemo = new Map();
+function memoNagi(key, loader) {
+  const hit = nagiMemo.get(key);
+  if (hit && hit.expires > Date.now()) return hit.promise;
+  const promise = loader();
+  nagiMemo.set(key, { promise, expires: Date.now() + 5 * 60 * 1000 });
+  promise.catch(() => {
+    if (nagiMemo.get(key)?.promise === promise) nagiMemo.delete(key);
+  });
+  return promise;
+}
+
 // Resolve a card (nation name + optional season) to its numeric card id and the
 // concrete season via the Nagi card API (CORS-friendly JSON). If the requested
 // season is unavailable, fall back to the newest season in which it has a card.
-// Returns { id, season } or null when the nation has no card.
+// Returns { id, season } or null when the nation has no card (404).
+// Network/parse failures throw so callers can show an error state instead
+// of conflating them with "no such card".
 export async function resolveCardId(name, season) {
   if (!name) return null;
   const canonical = canonicalizeName(name);
   const s = String(season ?? "").trim();
-  const baseUrl = `https://nagi.rotenaple.com/api/card/${encodeURIComponent(canonical)}`;
-  const cardFrom = async (url) => {
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    const data = await response.json();
-    return data?.card || (Array.isArray(data?.seasons) ? data.seasons[0] : null);
-  };
-  try {
+  return memoNagi(`name:${canonical}|${s}`, async () => {
+    const baseUrl = `https://nagi.rotenaple.com/api/card/${encodeURIComponent(canonical)}`;
+    const cardFrom = async (url) => {
+      const response = await fetch(url);
+      if (!response.ok) {
+        if (response.status === 404) return null;
+        throw new Error(`Card lookup failed (${response.status})`);
+      }
+      const data = await response.json();
+      return data?.card || (Array.isArray(data?.seasons) ? data.seasons[0] : null);
+    };
     // If Nagi has no card for the requested season, its name lookup returns
     // the newest season that is available for that nation.
     const card = (s
@@ -222,10 +306,21 @@ export async function resolveCardId(name, season) {
       id: String(cardid),
       season: card?.season != null ? String(card.season) : (s || ""),
     };
-  } catch (err) {
-    console.error("Error resolving card id:", err);
-    return null;
-  }
+  });
+}
+
+// Shared fetch for the card-by-id payload (seasons + flags), used by both
+// resolveCardSeason and fetchCardSeasons — previously the same URL was
+// fetched twice back-to-back per ID-only lookup.
+function fetchCardIdMetadata(id) {
+  return memoNagi(`id:${id}`, async () => {
+    const response = await fetch(`https://nagi.rotenaple.com/api/card/id/${encodeURIComponent(id)}`);
+    if (!response.ok) {
+      if (response.status === 404) return null;
+      throw new Error(`Card lookup failed (${response.status})`);
+    }
+    return response.json();
+  });
 }
 
 // Resolve an ID-only card URL to an available season. Nagi's card-ID endpoint
@@ -233,19 +328,13 @@ export async function resolveCardId(name, season) {
 export async function resolveCardSeason(cardId, season) {
   const id = String(cardId ?? "").trim();
   if (!id) return null;
-  try {
-    const response = await fetch(`https://nagi.rotenaple.com/api/card/id/${encodeURIComponent(id)}`);
-    if (!response.ok) return null;
-    const data = await response.json();
-    const seasons = Array.isArray(data?.seasons) ? data.seasons : (data?.card ? [data.card] : []);
-    const requestedSeason = String(season ?? "").trim();
-    const card = seasons.find((entry) => String(entry?.season ?? "") === requestedSeason) || seasons[0];
-    if (card?.cardid == null || card?.season == null) return null;
-    return { id: String(card.cardid), season: String(card.season) };
-  } catch (err) {
-    console.error("Error resolving card season:", err);
-    return null;
-  }
+  const data = await fetchCardIdMetadata(id);
+  if (!data) return null;
+  const seasons = Array.isArray(data?.seasons) ? data.seasons : (data?.card ? [data.card] : []);
+  const requestedSeason = String(season ?? "").trim();
+  const card = seasons.find((entry) => String(entry?.season ?? "") === requestedSeason) || seasons[0];
+  if (card?.cardid == null || card?.season == null) return null;
+  return { id: String(card.cardid), season: String(card.season) };
 }
 
 // Fetch Nagi's season list for a card. The API exposes all seasons and each
@@ -255,9 +344,8 @@ export async function fetchCardSeasons(cardId) {
   const id = String(cardId ?? "").trim();
   if (!id) return null;
   try {
-    const response = await fetch(`https://nagi.rotenaple.com/api/card/id/${encodeURIComponent(id)}`);
-    if (!response.ok) return null;
-    const data = await response.json();
+    const data = await fetchCardIdMetadata(id);
+    if (!data) return { name: "", seasons: [] };
     const flags = Array.isArray(data?.flags) ? data.flags : [];
     const seasons = (Array.isArray(data?.seasons) ? data.seasons : [])
       .filter((entry) => entry?.season != null)
@@ -306,7 +394,7 @@ export async function fetchRandomCardData() {
         .filter((entry) => entry?.season != null)
         .map((entry) => ({
           season: String(entry.season),
-          cardId: String(data.card.cardid),
+          cardId: entry.cardid != null ? String(entry.cardid) : "",
           thumbUrl: entry.thumb_url
             ? new URL(entry.thumb_url, "https://nagi.rotenaple.com").href
             : "",
@@ -384,9 +472,10 @@ export function makeGiftColumns(role) {
  * @param {boolean} includePrice - Whether to include the price column (only applies to trades).
  * @returns {Array} - An array of processed rows for the table.
  */
-function buildTradeRow(r, role, includePrice, context, includeCard = true) {
+function buildTradeRow(r, role, includePrice, context, includeCard = true, snapshot = null) {
+    const settings = snapshot?.settings ?? useSettings();
     let cte = "";
-    if (useSettings().showCTE) {
+    if (settings.showCTE) {
       cte = isNationCurrent(r[role]) ? "" : `<span class="select-none text-red-600 dark:text-red-400">&#xe000;&#x2009;</span>`;
     }
     let nationDisplay = cte + formatNationName(r[role] || "N/A");
@@ -394,7 +483,6 @@ function buildTradeRow(r, role, includePrice, context, includeCard = true) {
         target="_blank" rel="noopener noreferrer" data-nation="true" data-nation-name="${r[role] || "N/A"}">${nationDisplay}</a>`;
     const seasonText = `S${r.season}`;
     const cardNameDisplay = formatNationName(r.card_name || r.card_id);
-    const settings = useSettings();
     const openInLookup = settings.cardLinkTarget !== "nationstates";
     const cardNsUrl = `https://www.nationstates.net/page=deck/card=${r.card_id}/season=${r.season}`;
     const cardUrl = openInLookup
@@ -416,7 +504,7 @@ function buildTradeRow(r, role, includePrice, context, includeCard = true) {
     let rarityClass = "";
     let displayCardLinkContent = "";
 
-    const isDark = settings.theme === 'dark' || (settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    const isDark = snapshot?.isDark ?? (settings.theme === 'dark' || (settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches));
     if (settings.midnightMode && isDark) {
       // In midnight mode, use a pill for the season number instead of a swatch
       const pillClass = `inline-block px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-rarityMidnight-${normalizedRarity} text-black mr-1 align-middle relative -top-[1px]`;
@@ -441,7 +529,7 @@ function buildTradeRow(r, role, includePrice, context, includeCard = true) {
       if (puppetMaster.master !== r[role]) {
         puppetMasterName = puppetMaster.master;
         // Only show if the puppet master is different
-        if (useSettings().showCTE) {
+        if (settings.showCTE) {
           cte = isNationCurrent(puppetMaster.master) ? "" : `<span class="select-none text-red-400 dark:text-red-400 opacity-60">&#xe000;&#x2009;</span>`;
         }
         puppetMasterText += `<span class="text-gray-500 text-[13px]"><a href="${getNationLink(puppetMaster.master, context)}"
@@ -492,7 +580,12 @@ export function makeRows(
   context,
   includeCard = true
 ) {
-  return records.filter(filterCondition).map((r) => buildTradeRow(r, role, includePrice, context, includeCard));
+  const snapSettings = useSettings();
+  const snapshot = {
+    settings: snapSettings,
+    isDark: snapSettings.theme === 'dark' || (snapSettings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches),
+  };
+  return records.filter(filterCondition).map((r) => buildTradeRow(r, role, includePrice, context, includeCard, snapshot));
 }
 
 // Single-record builders for lazy row materialization in the detailed
@@ -509,6 +602,33 @@ function stripHtmlTags(html) {
   return String(html ?? "").replace(/<[^>]*>/g, "");
 }
 
+// Per-record search-document cache: trade objects are stable for a page's
+// lifetime (from the trade cache), so documents are computed once per
+// record/settings-generation instead of on every filter keystroke.
+const searchTextCache = new WeakMap();
+const searchTextObjectIds = new WeakMap();
+let nextSearchTextObjectId = 1;
+function getCachedSearchText(record, key) {
+  return searchTextCache.get(record)?.get(key);
+}
+function setCachedSearchText(record, key, value) {
+  let byKey = searchTextCache.get(record);
+  if (!byKey) {
+    byKey = new Map();
+    searchTextCache.set(record, byKey);
+  }
+  byKey.set(key, value);
+}
+function searchTextObjectId(obj) {
+  if (!obj || typeof obj !== "object") return "null";
+  let id = searchTextObjectIds.get(obj);
+  if (!id) {
+    id = nextSearchTextObjectId++;
+    searchTextObjectIds.set(obj, id);
+  }
+  return String(id);
+}
+
 /**
  * Plain-text search document for a nation-view trade record, mirroring what
  * the rendered row's text contained (partner, puppetmaster, card, price,
@@ -517,10 +637,13 @@ function stripHtmlTags(html) {
 export function tradeSearchText(record, role) {
   if (!record) return "";
   const settings = useSettings();
+  const cacheKey = `n:${role}:${settings.showPuppetmasters ? 1 : 0}:${puppetDataGeneration}`;
+  const cached = getCachedSearchText(record, cacheKey);
+  if (cached !== undefined) return cached;
   const partner = record[role] || "";
   const master = settings.showPuppetmasters ? findPuppetmaster(partner || "N/A").master : "";
   const { formatted } = formatDate(record.timestamp);
-  return [
+  const text = [
     partner,
     master && master !== partner ? master : "",
     record.card_name,
@@ -533,6 +656,8 @@ export function tradeSearchText(record, role) {
   ]
     .filter((part) => part !== "" && part != null)
     .join(" ");
+  setCachedSearchText(record, cacheKey, text);
+  return text;
 }
 
 /**
@@ -572,8 +697,8 @@ export function makeGiftRows(records, role, context) {
 
 // Build a nation cell (with CTE marker + optional puppetmaster line) used for
 // both the buyer and seller columns of the card tables.
-function buildNationCell(rawName, context) {
-  const settings = useSettings();
+function buildNationCell(rawName, context, settingsSnapshot = null) {
+  const settings = settingsSnapshot ?? useSettings();
   const name = rawName || "N/A";
   let cte = "";
   if (settings.showCTE) {
@@ -633,7 +758,8 @@ function formatAvgPrice(value) {
 }
 
 function buildCardPairRow(r, includePrice, context, includeAvg = false, avgSeries = null, compact = false) {
-    const row = [buildNationCell(r.buyer, context), buildNationCell(r.seller, context)];
+    const settings = useSettings();
+    const row = [buildNationCell(r.buyer, context, settings), buildNationCell(r.seller, context, settings)];
     const stackPriceAvg = includePrice && includeAvg && compact;
     const avg = includeAvg && includePrice ? findRollingAverageAt(avgSeries, r.timestamp) : null;
 
@@ -685,12 +811,15 @@ export function makeCardGiftPairRow(record, context, avgSeries = null) {
 export function cardTradeSearchText(record, avgSeries = null) {
   if (!record) return "";
   const settings = useSettings();
+  const cacheKey = `c:${settings.showPuppetmasters ? 1 : 0}:${puppetDataGeneration}:${searchTextObjectId(avgSeries)}`;
+  const cached = getCachedSearchText(record, cacheKey);
+  if (cached !== undefined) return cached;
   const masterOf = (name) =>
     settings.showPuppetmasters ? findPuppetmaster(name || "N/A").master : "";
   const { formatted } = formatDate(record.timestamp);
   const avg =
     avgSeries != null && record.price !== 0 ? findRollingAverageAt(avgSeries, record.timestamp) : null;
-  return [
+  const text = [
     record.buyer,
     masterOf(record.buyer),
     record.seller,
@@ -703,6 +832,8 @@ export function cardTradeSearchText(record, avgSeries = null) {
   ]
     .filter((part) => part !== "" && part != null)
     .join(" ");
+  setCachedSearchText(record, cacheKey, text);
+  return text;
 }
 
 export function makeCardPaidRows(records, context, avgSeries = null, compact = false) {
@@ -747,6 +878,22 @@ function resolveGroupKey(rawName) {
  * }}
  */
 export function buildGiftFlow(records, mode = "gifts") {
+  if (Array.isArray(records)) {
+    let byKey = giftFlowCache.get(records);
+    if (!byKey) {
+      byKey = new Map();
+      giftFlowCache.set(records, byKey);
+    }
+    const key = `${mode}|${useSettings().section}|${puppetDataGeneration}`;
+    if (byKey.has(key)) return byKey.get(key);
+    const result = buildGiftFlowUncached(records, mode);
+    byKey.set(key, result);
+    return result;
+  }
+  return buildGiftFlowUncached(records, mode);
+}
+
+function buildGiftFlowUncached(records, mode = "gifts") {
   const list = Array.isArray(records) ? records : [];
   const groupSet = new Set();
   const countByEdge = new Map();
@@ -800,6 +947,17 @@ export function toggleDateFormat(event) {
     .forEach((t) => t.dispatchEvent(new CustomEvent("toggle-date-format", { bubbles: true, detail })));
 }
 
+// Unsmurf links stay on the same deployment (prod vs /beta/) instead of
+// always bouncing beta users to prod.
+function unsmurfBaseUrl() {
+  try {
+    if (location.hostname.endsWith("github.io")) {
+      return `${location.origin}${location.pathname.includes("/beta/") ? "/unsmurf/beta/" : "/unsmurf/"}`;
+    }
+  } catch {}
+  return "https://ns-rot.github.io/unsmurf/";
+}
+
 export function getNationLink(nationName, context) {
   const settings = useSettings();
   const encodedName = encodeURIComponent(nationName);
@@ -840,7 +998,7 @@ export function getNationLink(nationName, context) {
     case "sells":
       return `https://www.nationstates.net/nation=${encodedName}/page=deck/show_trades=sales`;
     case "unsmurf":
-      return `https://ns-rot.github.io/unsmurf/?q=${encodedName}`;
+      return `${unsmurfBaseUrl()}?q=${encodedName}`;
     case "boneyard":
       return `https://www.nationstates.net/page=boneyard?nation=${encodedName}`;
     case "custom":
@@ -858,7 +1016,7 @@ export function getAllNationLinks(nationName) {
   const encodedName = encodeURIComponent(nationName);
 
   const links = [
-    { value: "unsmurf", label: "Unsmurf", url: `https://ns-rot.github.io/unsmurf/?q=${encodedName}` },
+    { value: "unsmurf", label: "Unsmurf", url: `${unsmurfBaseUrl()}?q=${encodedName}` },
     { value: "nation", label: "NationStates", url: `https://www.nationstates.net/nation=${encodedName}` },
     { value: "trades", label: "NS Deck", url: `https://www.nationstates.net/nation=${encodedName}/page=deck/show_trades` },
     { value: "buys", label: "NS Card Buys", url: `https://www.nationstates.net/nation=${encodedName}/page=deck/show_trades=buys` },
@@ -985,8 +1143,12 @@ export function randomCandidateCount() {
   return readRandomState().candidates.length;
 }
 
+// Returns "ok" (a page was fetched and merged — progress even if it added
+// no candidates), "exhausted" (no unvisited days remain), or "error"
+// (network/HTTP/parse failure). Callers loop on "ok" while no candidate
+// has materialized yet.
 export async function refillRandomCandidates() {
-  const state = readRandomState();
+  const stateAtFetch = readRandomState();
 
   const now = new Date();
   const available = [];
@@ -994,52 +1156,66 @@ export async function refillRandomCandidates() {
     const d = new Date(now);
     d.setDate(d.getDate() - i);
     const ds = fmtDate(d);
-    if (!state.completedDays.includes(ds)) {
+    if (!stateAtFetch.completedDays.includes(ds)) {
       available.push(ds);
     }
   }
-  if (available.length === 0) return false;
+  if (available.length === 0) return "exhausted";
 
   const day = available[Math.floor(Math.random() * available.length)];
-  const page = state.dayPageMap[day] || 1;
+  const page = stateAtFetch.dayPageMap[day] || 1;
   const d = new Date(day);
   d.setDate(d.getDate() + 1);
   const beforetime = fmtDate(d);
   const url = `https://maki.kractero.com/api/trades-paginated?page=${page}&maxprice=0&sincetime=${day}&beforetime=${beforetime}&limit=50`;
 
-  let response;
+  let trades;
   try {
-    response = await fetch(url);
+    const response = await fetch(url);
+    if (!response.ok) return "error";
+    const data = await response.json();
+    trades = data?.trades || data || [];
+    if (!Array.isArray(trades)) return "error";
   } catch (e) {
-    return false;
+    console.error("Random candidate refill failed:", e);
+    return "error";
   }
-  if (!response.ok) return false;
 
-  const data = await response.json();
-  const trades = data.trades || data || [];
-
+  const addedCandidates = [];
+  const addedBlacklist = [];
   for (const trade of trades) {
     const seller = trade.seller;
     if (!seller) continue;
     const norm = seller.toLowerCase().replace(/\s+/g, "_");
-    if (state.blacklist.includes(norm)) continue;
+    if (stateAtFetch.blacklist.includes(norm) || addedBlacklist.includes(norm)) continue;
     const isKnownPuppet = puppetMasterCache && puppetMasterCache[norm];
     const isKnownMaster = masterToPuppetsCache && masterToPuppetsCache[norm];
     if (!isKnownPuppet && !isKnownMaster) {
-      state.candidates.push(seller);
-      state.blacklist.push(norm);
+      addedCandidates.push(seller);
+      addedBlacklist.push(norm);
     }
   }
 
+  // Merge into the freshest state: a pick (or another refill) may have
+  // mutated candidates/blacklist/page progress while the fetch was out,
+  // and blindly saving the pre-fetch snapshot would resurrect picks and
+  // lose that progress.
+  const state = readRandomState();
+  for (const c of addedCandidates) {
+    if (!state.candidates.includes(c)) state.candidates.push(c);
+  }
+  for (const b of addedBlacklist) {
+    if (!state.blacklist.includes(b)) state.blacklist.push(b);
+  }
   if (trades.length < 50) {
     if (!state.completedDays.includes(day)) {
       state.completedDays.push(day);
     }
     delete state.dayPageMap[day];
   } else {
-    state.dayPageMap[day] = page + 1;
+    state.dayPageMap[day] = Math.max(page + 1, state.dayPageMap[day] || 0);
   }
 
   saveRandomState(state);
-  return state.candidates.length > 0;
+  return "ok";
 }

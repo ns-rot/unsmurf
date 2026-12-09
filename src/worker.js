@@ -66,8 +66,14 @@ async function handleStart({ requestId, auxUrl, auxData, forceRefresh }) {
                 fetchedAuxData = null;
             }
         }
-        if (fetchedAuxData) processTsvClientSide(fetchedAuxData);
-        if (auxData) processTsvClientSide(auxData);
+        // Aux processing is best-effort: a malformed aux payload must not
+        // discard the successfully loaded main dataset.
+        if (typeof fetchedAuxData === "string" && fetchedAuxData) {
+            try { processTsvClientSide(fetchedAuxData); } catch (e) { console.warn("Aux URL data failed to process:", e); }
+        }
+        if (typeof auxData === "string" && auxData) {
+            try { processTsvClientSide(auxData); } catch (e) { console.warn("Aux data failed to process:", e); }
+        }
 
         self.postMessage({
             type: 'success',

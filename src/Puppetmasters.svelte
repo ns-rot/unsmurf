@@ -11,6 +11,7 @@
   import { getQueryParam, setQueryParam } from "./dataUtils.js";
   import { onMount } from "svelte";
   import { settingsStore } from "./settingsStore.js";
+  import Spinner from "./Spinner.svelte";
 
   export let onSelectMaster;
 
@@ -150,12 +151,13 @@
     <div class="flex items-center gap-2 flex-grow max-w-sm">
       <div class="relative flex-grow">
         <input
-          type="text"
+          type="search"
           bind:value={searchQuery}
+          aria-label="Filter puppetmasters list"
           placeholder={searchAny
             ? "Enter any nation name..."
             : "Filter puppetmasters list..."}
-          class="border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-400 rounded-full px-4 py-2 focus:outline-none w-full text-left transition-colors shadow-sm text-base h-[42px]"
+          class="border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-400 rounded-full px-4 py-2 focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500 w-full text-left transition-colors shadow-sm text-base h-[42px]"
         />
       </div>
     </div>
@@ -163,9 +165,13 @@
     <!-- Mode & Sort Toggles -->
     <div class="flex flex-wrap items-center gap-4 shrink-0">
       <div
+        role="group"
+        aria-label="Puppetmasters list mode"
         class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full h-[42px]"
       >
         <button
+          type="button"
+          aria-pressed={!searchAny}
           on:click={() => (searchAny = false)}
           class="px-5 py-1.5 h-full rounded-full text-[11px] font-bold uppercase transition-all {!searchAny
             ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
@@ -174,6 +180,8 @@
           Puppetmasters Only
         </button>
         <button
+          type="button"
+          aria-pressed={searchAny}
           on:click={() => (searchAny = true)}
           class="px-5 py-1.5 h-full rounded-full text-[11px] font-bold uppercase transition-all {searchAny
             ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
@@ -184,9 +192,13 @@
       </div>
 
       <div
+        role="group"
+        aria-label="Sort order"
         class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full h-[42px]"
       >
         <button
+          type="button"
+          aria-pressed={sortMode === 'active'}
           on:click={() => (sortMode = "active")}
           class="px-5 py-1.5 h-full rounded-full text-[11px] font-bold uppercase transition-all {sortMode ===
           'active'
@@ -196,6 +208,8 @@
           Sort Active
         </button>
         <button
+          type="button"
+          aria-pressed={sortMode === 'total'}
           on:click={() => (sortMode = "total")}
           class="px-5 py-1.5 h-full rounded-full text-[11px] font-bold uppercase transition-all {sortMode ===
           'total'
@@ -265,8 +279,15 @@
   </div>
 
   {#if filteredMasters.length === 0}
-    <div class="text-center py-20 text-gray-400 font-sans text-xs italic">
-      No puppetmasters found.
-    </div>
+    {#if $settingsStore.sheetsLoading}
+      <div class="py-20 flex flex-col items-center gap-3 text-gray-400" role="status" aria-busy="true">
+        <Spinner />
+        <span class="text-sm">Loading puppetmasters…</span>
+      </div>
+    {:else}
+      <div class="text-center py-20 text-gray-400 font-sans text-xs italic">
+        No puppetmasters found.
+      </div>
+    {/if}
   {/if}
 </div>

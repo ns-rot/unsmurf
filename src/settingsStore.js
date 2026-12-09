@@ -91,12 +91,17 @@ const settingsStorage = createVersionedStorage(SETTINGS_KEY, {
 
 let plainSettings = settingsStorage.read();
 plainSettings.dataFetched = false;
+plainSettings.sheetsLoading = true;
 
 export const settingsStore = writable(plainSettings);
 
+let lastSavedSettingsJson = null;
 settingsStore.subscribe((value) => {
   try {
-    const { dataFetched, ...settingsToSave } = value;
+    const { dataFetched, sheetsLoading, ...settingsToSave } = value;
+    const json = JSON.stringify(settingsToSave);
+    if (json === lastSavedSettingsJson) return;
+    lastSavedSettingsJson = json;
     settingsStorage.save(settingsToSave);
   } catch (error) {
     console.error("Error saving to localStorage:", error);
@@ -109,5 +114,13 @@ export function useSettings() {
 }
 
 export function resetSettings() {
-  settingsStore.set({ ...defaultSettings, version: SETTINGS_VERSION, dataFetched: false });
+  // Preserve live sheet-load state: resetting preferences must not make
+  // already-loaded puppet data look unloaded.
+  const current = get(settingsStore);
+  settingsStore.set({
+    ...defaultSettings,
+    version: SETTINGS_VERSION,
+    dataFetched: current.dataFetched,
+    sheetsLoading: current.sheetsLoading,
+  });
 }
