@@ -702,10 +702,6 @@ body:is(.dark *){
   background-color: rgb(0 0 0 / var(--tw-bg-opacity, 1)) !important;
 }
 
-.midnight .table-spacer-row{
-  height: 0.5rem !important;
-}
-
 /* Midnight nav bar overrides */
 
 .midnight .sidebar-nav{
@@ -1740,6 +1736,10 @@ body:is(.dark *){
 
 .overflow-y-auto{
   overflow-y: auto;
+}
+
+.scroll-smooth{
+  scroll-behavior: smooth;
 }
 
 .truncate{
@@ -2871,10 +2871,6 @@ body:is(.dark *){
 
 .ease-out{
   transition-timing-function: cubic-bezier(0, 0, 0.2, 1);
-}
-
-.\[overflow-anchor\:none\]{
-  overflow-anchor: none;
 }
 
 /* Spacer Row Styles - Must remain high specificity global utility */
