@@ -702,10 +702,6 @@ body:is(.dark *){
   background-color: rgb(0 0 0 / var(--tw-bg-opacity, 1)) !important;
 }
 
-.midnight .table-spacer-row{
-  height: 0.5rem !important;
-}
-
 /* Midnight nav bar overrides */
 
 .midnight .sidebar-nav{
