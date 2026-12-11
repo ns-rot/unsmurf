@@ -1738,6 +1738,10 @@ body:is(.dark *){
   overflow-y: auto;
 }
 
+.scroll-smooth{
+  scroll-behavior: smooth;
+}
+
 .truncate{
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2586,11 +2590,6 @@ body:is(.dark *){
   letter-spacing: 0.05em;
 }
 
-.text-amber-600{
-  --tw-text-opacity: 1;
-  color: rgb(217 119 6 / var(--tw-text-opacity, 1));
-}
-
 .text-black{
   --tw-text-opacity: 1;
   color: rgb(0 0 0 / var(--tw-text-opacity, 1));
@@ -2872,10 +2871,6 @@ body:is(.dark *){
 
 .ease-out{
   transition-timing-function: cubic-bezier(0, 0, 0.2, 1);
-}
-
-.\[overflow-anchor\:none\]{
-  overflow-anchor: none;
 }
 
 /* Spacer Row Styles - Must remain high specificity global utility */
@@ -3468,11 +3463,6 @@ textarea:focus-visible,
 
 .dark\:fill-white:is(.dark *){
   fill: #fff;
-}
-
-.dark\:text-amber-400:is(.dark *){
-  --tw-text-opacity: 1;
-  color: rgb(251 191 36 / var(--tw-text-opacity, 1));
 }
 
 .dark\:text-blue-400:is(.dark *){
