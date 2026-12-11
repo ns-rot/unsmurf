@@ -1,5 +1,5 @@
 <script>
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, tick } from "svelte";
   import { settingsStore } from "./settingsStore";
   import { formatLargeNumber } from "./settingsUtils.js";
   import {
@@ -87,6 +87,8 @@
   let lastDefaultDateFormat;
   let fontsLoaded = false;
   let windowTimer = 0;
+  let measureTickScheduled = false;
+  let measureRounds = 0;
 
   $: if ($settingsStore?.dateFormat !== lastDefaultDateFormat) {
     lastDefaultDateFormat = $settingsStore?.dateFormat;
@@ -204,6 +206,8 @@
         widths: [],
         count: 0,
         heightsKey: null,
+        measuredHeights: new Map(),
+        measuredKey: null,
         searchDocs: null,
         searchDocsKey: null,
       };
@@ -431,7 +435,36 @@
   }
 
   function ensureTypedArray(current, length, Ctor) {
-    return current.length === length ? current : new Ctor(length);
+    if (current.length === length) return current;
+    // Copy the overlapping prefix when reallocating: rebuild() reuses the
+    // first `prevMeasured` heights/offsets after a count change (expand /
+    // collapse / search), so a fresh zero-filled array would resurrect
+    // 0px rows and offsets restarting near zero.
+    const next = new Ctor(length);
+    next.set(current.subarray(0, Math.min(current.length, length)));
+    return next;
+  }
+
+  function isMidnightMode() {
+    return (
+      typeof document !== "undefined" &&
+      document.documentElement?.classList.contains("midnight")
+    );
+  }
+
+  function predictRowHeight(cells, widths, borderHeight) {
+    let maxLines = 1;
+    for (let ci = 0; ci < cells.length; ci++) {
+      if (columns[ci]?.nowrap) continue;
+      const contentWidth = Math.max(1, widths[ci] - PAD_X);
+      let lines = 0;
+      for (const block of cells[ci].blocks) {
+        const text = wrapPlainText(block.text, block.font, contentWidth);
+        lines += lineCount(text, block.font, contentWidth, TABLE_LINE_HEIGHT);
+      }
+      if (lines > maxLines) maxLines = lines;
+    }
+    return maxLines * TABLE_LINE_HEIGHT + TABLE_PAD_Y + borderHeight;
   }
 
   function computeWidths(count, m) {
@@ -516,6 +549,8 @@
       m.widths = [];
       m.count = 0;
       m.heightsKey = null;
+      m.measuredHeights.clear();
+      m.measuredKey = null;
       m.searchDocs = null;
       m.searchDocsKey = null;
     }
@@ -527,35 +562,47 @@
 
     const widths = computeWidths(count, m);
     m.widths = widths;
-    // Heights only depend on (blocks, widths): when widths are unchanged,
-    // reuse already-measured rows and only measure newly expanded ones
-    // instead of re-wrapping every row on every rebuild.
-    const widthsKey = widths.join(",");
-    const prevMeasured = m.heightsKey === widthsKey ? Math.min(m.count || 0, count) : 0;
+    // Heights only depend on (blocks, widths, midnight): when those are
+    // unchanged, reuse already-measured rows and only measure newly
+    // expanded ones instead of re-wrapping every row on every rebuild.
+    // Midnight CSS adds a top border on top of the counted bottom border.
+    const midnight = isMidnightMode();
+    const borderHeight = TABLE_BORDER + (midnight ? 1 : 0);
+    const measureKey = widths.join(",") + "|" + (midnight ? "m" : "");
+    const sameMeasure = m.heightsKey === measureKey;
+    if (m.measuredKey !== measureKey) {
+      m.measuredHeights.clear();
+      m.measuredKey = measureKey;
+    }
+    const prevMeasured = sameMeasure ? Math.min(m.count || 0, count) : 0;
+    // Corrections for indices < prevMeasured invalidate the reused offsets
+    // suffix, so recompute offsets from the smallest corrected index.
+    // Heights before prevMeasured are reused as-is (measureRenderedRows
+    // keeps m.heights and the correction map in sync); only suffixes
+    // starting at/after prevMeasured pay the pretext prediction cost.
+    let startMeasure = prevMeasured;
+    for (const idx of m.measuredHeights.keys()) {
+      if (idx < count && idx < startMeasure) startMeasure = idx;
+    }
     m.count = count;
     m.heights = ensureTypedArray(m.heights, count, Int32Array);
     m.offsets = ensureTypedArray(m.offsets, count + 1, Float64Array);
-    if (prevMeasured === 0) m.offsets[0] = 0;
-    let offset = prevMeasured ? m.offsets[prevMeasured] : 0;
-    for (let i = prevMeasured; i < count; i++) {
-      let maxLines = 1;
-      const cells = m.blocks[i];
-      for (let ci = 0; ci < cells.length; ci++) {
-        if (columns[ci]?.nowrap) continue;
-        const contentWidth = Math.max(1, widths[ci] - PAD_X);
-        let lines = 0;
-        for (const block of cells[ci].blocks) {
-          const text = wrapPlainText(block.text, block.font, contentWidth);
-          lines += lineCount(text, block.font, contentWidth, TABLE_LINE_HEIGHT);
-        }
-        if (lines > maxLines) maxLines = lines;
+    if (startMeasure === 0) m.offsets[0] = 0;
+    let offset = startMeasure ? m.offsets[startMeasure] : 0;
+    for (let i = startMeasure; i < count; i++) {
+      let height;
+      if (i < prevMeasured && m.heights[i] > 0) {
+        height = m.measuredHeights.get(i) ?? m.heights[i];
+      } else {
+        height =
+          m.measuredHeights.get(i) ??
+          predictRowHeight(m.blocks[i], widths, borderHeight);
       }
-      const height = maxLines * TABLE_LINE_HEIGHT + TABLE_PAD_Y + TABLE_BORDER;
       m.heights[i] = height;
       offset += height;
       m.offsets[i + 1] = offset;
     }
-    m.heightsKey = widthsKey;
+    m.heightsKey = measureKey;
 
     effectiveCount = count;
     colWidths = widths;
@@ -635,6 +682,74 @@
       };
     }
     visibleRows = windowRows;
+    scheduleMeasureRenderedRows();
+  }
+
+  // Self-correct predictions against reality: pretext can under-count
+  // (soft-hyphen markers render wider than assumed, midnight borders,
+  // font fallback), and any error makes spacers disagree with the
+  // rendered rows, so heights flip as rows enter/leave the window.
+  // Measure the rendered rows and fold actual heights back into the
+  // metrics so spacers/offsets match what is on screen. Bounded to a
+  // few rounds per flush so a stubborn sub-pixel mismatch cannot loop.
+  function measureRenderedRows() {
+    if (!tableEl || !visibleRows.length) return false;
+    const domRows = tableEl.querySelectorAll("tbody tr:not(.table-spacer-row)");
+    if (domRows.length !== visibleRows.length) return false;
+
+    const m = getMetrics();
+    const corrections = [];
+    for (let i = 0; i < domRows.length; i++) {
+      const idx = visibleRows[i]?.index;
+      if (!Number.isInteger(idx) || idx < 0 || idx >= m.heights.length) return false;
+      const measured = Math.round(domRows[i].getBoundingClientRect().height);
+      if (!(measured > 0)) return false;
+      if (measured !== m.heights[idx]) corrections.push([idx, measured]);
+    }
+    if (!corrections.length) return false;
+
+    let minChanged = Infinity;
+    for (const [idx, measured] of corrections) {
+      m.measuredHeights.set(idx, measured);
+      m.heights[idx] = measured;
+      if (idx < minChanged) minChanged = idx;
+    }
+    let offset = m.offsets[minChanged];
+    for (let i = minChanged; i < effectiveCount; i++) {
+      offset += m.heights[i];
+      m.offsets[i + 1] = offset;
+    }
+    totalHeight = offset;
+    topSpacer = m.offsets[visibleStart];
+    bottomSpacer = m.offsets[effectiveCount] - m.offsets[visibleEnd];
+    visibleRows = visibleRows.map((visible) => ({
+      ...visible,
+      height: m.heights[visible.index],
+    }));
+    return true;
+  }
+
+  function scheduleMeasureRenderedRows() {
+    if (measureTickScheduled) return;
+    measureTickScheduled = true;
+    tick()
+      .then(() => {
+        measureTickScheduled = false;
+        if (measureRounds >= 3) {
+          measureRounds = 0;
+          return;
+        }
+        measureRounds++;
+        if (measureRenderedRows()) {
+          scheduleMeasureRenderedRows();
+        } else {
+          measureRounds = 0;
+        }
+      })
+      .catch(() => {
+        measureTickScheduled = false;
+        measureRounds = 0;
+      });
   }
 
   function scheduleWindow() {

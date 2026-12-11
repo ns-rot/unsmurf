@@ -118,10 +118,6 @@
     @apply bg-black border-gray-800 !important;
   }
 
-  .midnight .table-spacer-row {
-    @apply h-2 !important;
-  }
-
   /* Midnight nav bar overrides */
   .midnight .sidebar-nav {
     @apply bg-black border-gray-800 !important;
