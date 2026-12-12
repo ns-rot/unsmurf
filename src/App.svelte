@@ -841,26 +841,33 @@ import {
           onShowAll={handleShowAll}
         />
 
-        <div class="mt-4 mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-          <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full h-[42px] w-fit max-w-full max-sm:w-full shrink-0" role="group" aria-label="Group results by">
-            {#each [{ id: "nation", label: "By nation" }, { id: "card", label: "By card" }] as opt}
-              <button
-                type="button"
-                aria-pressed={groupView === opt.id}
-                on:click={() => handleGroupViewChange(opt.id)}
-                class={`px-5 py-1.5 h-full max-sm:flex-1 rounded-full text-[11px] font-bold uppercase transition-all focus:outline-none ${groupView === opt.id ? "bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow" : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"}`}
-              >
-                {opt.label}
-              </button>
-            {/each}
+        <div class="mt-4 mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-6">
+          <div class="flex items-center gap-2 shrink-0">
+            <span class="text-sm font-semibold text-gray-600 dark:text-gray-300 shrink-0 select-none">Group by</span>
+            <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full h-[42px] w-fit max-w-full" role="group" aria-label="Group results by">
+              {#each [{ id: "nation", label: "Nation" }, { id: "card", label: "Card" }] as opt}
+                <button
+                  type="button"
+                  aria-pressed={groupView === opt.id}
+                  on:click={() => handleGroupViewChange(opt.id)}
+                  class={`px-5 py-1.5 h-full rounded-full text-[11px] font-bold uppercase transition-all focus:outline-none ${groupView === opt.id ? "bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow" : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"}`}
+                >
+                  {opt.label}
+                </button>
+              {/each}
+            </div>
           </div>
-          <input
-            type="search"
-            bind:value={resultsSearchQuery}
-            placeholder="Filter all results: nations, masters, cards"
-            aria-label="Filter all results"
-            class="w-full sm:max-w-md h-[42px] rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 text-base text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500"
-          />
+          <div class="flex items-center gap-2 flex-1 min-w-0">
+            <label for="results-filter" class="text-sm font-semibold text-gray-600 dark:text-gray-300 shrink-0 select-none">Filter</label>
+            <input
+              id="results-filter"
+              type="search"
+              bind:value={resultsSearchQuery}
+              placeholder="Nations, masters, cards"
+              aria-label="Filter by nations, masters, or cards"
+              class="flex-1 min-w-0 sm:max-w-md h-[42px] rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 text-base text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:border-gray-500"
+            />
+          </div>
         </div>
 
         {#if groupView === "card"}

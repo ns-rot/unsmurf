@@ -167,13 +167,13 @@
       <div
         role="group"
         aria-label="Puppetmasters list mode"
-        class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full h-[42px] max-lg:w-full"
+        class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full h-[42px] w-fit max-w-full"
       >
         <button
           type="button"
           aria-pressed={!searchAny}
           on:click={() => (searchAny = false)}
-          class="px-5 py-1.5 h-full max-lg:flex-1 rounded-full text-[11px] font-bold uppercase transition-all {!searchAny
+          class="px-5 py-1.5 h-full rounded-full text-[11px] font-bold uppercase transition-all {!searchAny
             ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
             : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}"
         >
@@ -183,7 +183,7 @@
           type="button"
           aria-pressed={searchAny}
           on:click={() => (searchAny = true)}
-          class="px-5 py-1.5 h-full max-lg:flex-1 rounded-full text-[11px] font-bold uppercase transition-all {searchAny
+          class="px-5 py-1.5 h-full rounded-full text-[11px] font-bold uppercase transition-all {searchAny
             ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
             : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}"
         >
@@ -194,13 +194,13 @@
       <div
         role="group"
         aria-label="Sort order"
-        class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full h-[42px] max-lg:w-full"
+        class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full h-[42px] w-fit max-w-full"
       >
         <button
           type="button"
           aria-pressed={sortMode === 'active'}
           on:click={() => (sortMode = "active")}
-          class="px-5 py-1.5 h-full max-lg:flex-1 rounded-full text-[11px] font-bold uppercase transition-all {sortMode ===
+          class="px-5 py-1.5 h-full rounded-full text-[11px] font-bold uppercase transition-all {sortMode ===
           'active'
             ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
             : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}"
@@ -211,7 +211,7 @@
           type="button"
           aria-pressed={sortMode === 'total'}
           on:click={() => (sortMode = "total")}
-          class="px-5 py-1.5 h-full max-lg:flex-1 rounded-full text-[11px] font-bold uppercase transition-all {sortMode ===
+          class="px-5 py-1.5 h-full rounded-full text-[11px] font-bold uppercase transition-all {sortMode ===
           'total'
             ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
             : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'}"
