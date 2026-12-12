@@ -781,6 +781,19 @@ body:is(.dark *){
   font-feature-settings: "liga" 1, "dlig" 1;
 }
 
+/* Date label between the range-stepper chevrons (NationAlert, CardView).
+     The friendly formatTimeRange has four formats of very different
+     lengths, so the stepper shows the fixed-length numeric variant
+     (formatTimeRangeNumeric: always 23 chars) and its width is set inline
+     per zoom scale (timeRangeLabelWidthCh in tradePlotUtils), keeping the
+     chevron buttons stationary while stepping. Text is centred. */
+
+.range-stepper-label {
+  display: inline-block;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .mobile-bottom-nav {
   top: calc(var(--visual-viewport-offset-top, 0px) + var(--visual-viewport-height, 100dvh) - 4rem);
   bottom: auto;
@@ -3357,11 +3370,6 @@ textarea:focus-visible,
   background-color: rgb(30 58 138 / 0.2);
 }
 
-.dark\:bg-gray-100:is(.dark *){
-  --tw-bg-opacity: 1;
-  background-color: rgb(243 244 246 / var(--tw-bg-opacity, 1));
-}
-
 .dark\:bg-gray-200:is(.dark *){
   --tw-bg-opacity: 1;
   background-color: rgb(229 231 235 / var(--tw-bg-opacity, 1));
@@ -3641,6 +3649,34 @@ textarea:focus-visible,
 .group:hover .dark\:group-hover\:brightness-110:is(.dark *){
   --tw-brightness: brightness(1.1);
   filter: var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow);
+}
+
+@media not all and (min-width: 1024px){
+  .max-lg\:w-full{
+    width: 100%;
+  }
+
+  .max-lg\:flex-1{
+    flex: 1 1 0%;
+  }
+}
+
+@media not all and (min-width: 640px){
+  .max-sm\:order-first{
+    order: -9999;
+  }
+
+  .max-sm\:w-full{
+    width: 100%;
+  }
+
+  .max-sm\:flex-1{
+    flex: 1 1 0%;
+  }
+
+  .max-sm\:justify-center{
+    justify-content: center;
+  }
 }
 
 @media (min-width: 640px){
