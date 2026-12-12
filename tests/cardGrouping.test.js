@@ -107,6 +107,22 @@ test("not backed: repeated buys at the rarity junk/floor price", () => {
   assert.equal(groups[0].isBacked, false);
 });
 
+test("not backed: fixed price below 1 is gated out even above the junk price", () => {
+  // Epics junk at 0.5, so 0.75 is above the floor — but below the ₢1 gate.
+  const buys = [0, 1, 2, 3].map((i) =>
+    trade({ category: "e", price: 0.75, timestamp: T0 + i * DAY })
+  );
+  assert.equal(groupTradesByCard(buys, []).groups[0].isBacked, false);
+  assert.equal(analyzeCardUsage(buys).backedBuyers.length, 0);
+  assert.equal(analyzeCardUsage(buys).backedBuyRecords.length, 0);
+
+  // Exactly ₢1 passes the gate (common junk is 0.01).
+  const atGate = [0, 1, 2].map((i) =>
+    trade({ price: 1, timestamp: T0 + i * DAY })
+  );
+  assert.equal(groupTradesByCard(atGate, []).groups[0].isBacked, true);
+});
+
 test("transfer card: paid legs matched 1-to-1 with opposite same-card gifts", () => {
   const card = { card_id: 301, card_name: "Bank Vehicle", season: 4, category: "U" };
   const buys = [];

@@ -24,6 +24,8 @@ function normalizePartnerName(name) {
 export const BACKED_MIN_BUYS = 3;
 /** Share of non-bank paid buys that must sit at the modal (fixed) price. */
 export const BACKED_MIN_MODE_SHARE = 0.8;
+/** Hard price gate: buys below this price can never count as backing. */
+export const BACKED_MIN_PRICE = 1;
 /** Minimum detected bank-transfer paid legs for a card to count as transfer. */
 export const TRANSFER_MIN_BANK_COUNT = 1;
 /** Share of a card's paid trades that must be bank legs to be a transfer card. */
@@ -228,6 +230,7 @@ export function groupTradesByCard(buys, sells, resolveMasterOrOptions) {
     const isBacked =
       g.buys.length >= backedMinBuys &&
       buyPrices.modeShare >= backedMinModeShare &&
+      buyPrices.modePrice >= BACKED_MIN_PRICE &&
       buyPrices.modePrice > junkPrice;
 
     const sellers = [...g.sellers].sort();
@@ -436,7 +439,11 @@ export function analyzeCardUsage(trades, resolveMasterOrOptions) {
   for (const [buyer, buyerBuys] of buysByBuyer) {
     if (buyerBuys.length < backedMinBuys) continue;
     const prices = summarizePrices(buyerBuys);
-    if (prices.modeShare < backedMinModeShare || !(prices.modePrice > junkPrice)) continue;
+    if (
+      prices.modeShare < backedMinModeShare ||
+      prices.modePrice < BACKED_MIN_PRICE ||
+      !(prices.modePrice > junkPrice)
+    ) continue;
     backedBuyers.push({
       buyer,
       buys: buyerBuys.length,
