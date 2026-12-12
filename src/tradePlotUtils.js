@@ -2059,6 +2059,67 @@ export function formatTimeRange(minTs, maxTs) {
   return `${s.getDate()} ${sMon} ${s.getFullYear()} – ${e.getDate()} ${eMon} ${e.getFullYear()}`;
 }
 
+/**
+ * Numeric (ISO) variant of `formatTimeRange` for the range-stepper labels:
+ * every component is zero-padded, so the string length is predictable
+ * (23 chars for both branches below) instead of varying with month names
+ * and digit counts. Multi-day: `2024-06-05 – 2024-10-08`; same-day keeps
+ * the times: `2024-06-05, 14:05–15:30`.
+ * @param {number|null} minTs
+ * @param {number|null} maxTs
+ */
+export function formatTimeRangeNumeric(minTs, maxTs) {
+  if (minTs == null || maxTs == null || !Number.isFinite(minTs) || !Number.isFinite(maxTs)) {
+    return "";
+  }
+  const s = new Date(Math.min(minTs, maxTs) * 1000);
+  const e = new Date(Math.max(minTs, maxTs) * 1000);
+  const iso = (d) =>
+    `${String(d.getFullYear()).padStart(4, "0")}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  if (
+    s.getFullYear() === e.getFullYear() &&
+    s.getMonth() === e.getMonth() &&
+    s.getDate() === e.getDate()
+  ) {
+    return `${iso(s)}, ${pad2(s.getHours())}:${pad2(s.getMinutes())}–${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
+  }
+  return `${iso(s)} – ${iso(e)}`;
+}
+
+/**
+ * Label width (in `ch`) that keeps a range stepper's date label stable at
+ * one zoom scale: the longest `formatTimeRangeNumeric` rendering of any
+ * window with the same span as `[minTs, maxTs]`, found by trying candidate
+ * starts on the 31st of every month around the window. The width therefore
+ * depends only on the span (zoom scale), not on the actual dates being
+ * stepped through. Numeric rendering is fixed-length (23 chars), and the
+ * remaining punctuation is narrower than a digit, so the char-count `ch`
+ * width is a tight bound with no extra buffer needed.
+ * @param {number|null} minTs
+ * @param {number|null} maxTs
+ * @returns {number}
+ */
+export function timeRangeLabelWidthCh(minTs, maxTs) {
+  if (minTs == null || maxTs == null || !Number.isFinite(minTs) || !Number.isFinite(maxTs)) {
+    return 0;
+  }
+  const lo = Math.min(minTs, maxTs);
+  const hi = Math.max(minTs, maxTs);
+  const span = hi - lo;
+  let longest = formatTimeRangeNumeric(lo, hi).length;
+  const startYear = new Date(lo * 1000).getFullYear();
+  for (let year = startYear - 1; year <= startYear + 1; year++) {
+    for (let month = 0; month < 12; month++) {
+      // Noon on the 31st (rolls into the next month for shorter ones) keeps
+      // two-digit days and avoids DST edge effects.
+      const candStart = Math.floor(new Date(year, month, 31, 12).getTime() / 1000);
+      const len = formatTimeRangeNumeric(candStart, candStart + span).length;
+      if (len > longest) longest = len;
+    }
+  }
+  return longest;
+}
+
 function formatXTickLabel(ts, mode) {
   const d = new Date(ts * 1000);
   if (mode === "year") return String(d.getFullYear());

@@ -32,6 +32,8 @@
   export let visibleCount = 0;
   export let totalCount = 0;
   export let filterTitle = "";
+  export let filterWidthCh = 0;
+  export let filterRangeLabel = "";
   export let onSelectRange = null;
   export let canStepOlder = false;
   export let canStepNewer = false;
@@ -449,7 +451,7 @@
               {/if}
 
               {#if filterTitle}
-                <span class="whitespace-nowrap">{filterTitle}</span>
+                <span class="range-stepper-label" style={filterWidthCh ? `min-width:${filterWidthCh}ch` : undefined}>{filterRangeLabel || filterTitle}</span>
               {/if}
 
               {#if showStepControls}
@@ -579,7 +581,7 @@
                     </button>
                   {/if}
                   {#if filterTitle}
-                    <span class="whitespace-nowrap">{filterTitle}</span>
+                    <span class="range-stepper-label" style={filterWidthCh ? `min-width:${filterWidthCh}ch` : undefined}>{filterRangeLabel || filterTitle}</span>
                   {/if}
                   {#if showStepControls}
                     <button

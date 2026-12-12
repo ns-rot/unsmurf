@@ -20,6 +20,8 @@
     getRangeWindow,
     stepTimeWindow,
     formatTimeRange,
+    formatTimeRangeNumeric,
+    timeRangeLabelWidthCh,
   } from "./tradePlotUtils.js";
 
   import { canonicalizeName, uncanonicalizeName } from "./settingsUtils.js";
@@ -143,6 +145,8 @@ import {
   $: activeStepLabel = RANGE_STEPS.find((s) => s.id === rangePreset)?.label || "";
   $: filterLabel = customZoom ? "Custom" : (isFiltered ? activeStepLabel : "");
   $: filterTitle = activeTimeWindow ? formatTimeRange(activeTimeWindow[0], activeTimeWindow[1]) : "";
+  $: filterWidthCh = activeTimeWindow ? timeRangeLabelWidthCh(activeTimeWindow[0], activeTimeWindow[1]) : 0;
+  $: filterRangeLabel = activeTimeWindow ? formatTimeRangeNumeric(activeTimeWindow[0], activeTimeWindow[1]) : "";
   $: allTimeCounts = (() => {
     const sellCounts = countByKind(sells);
     const buyCounts = countByKind(buys);
@@ -817,6 +821,8 @@ import {
           visibleCount={visibleBuys.length + visibleSells.length}
           totalCount={buys.length + sells.length}
           {filterTitle}
+          {filterWidthCh}
+          {filterRangeLabel}
           onSelectRange={handleSelectRange}
           onStepWindow={handleStepWindow}
         />

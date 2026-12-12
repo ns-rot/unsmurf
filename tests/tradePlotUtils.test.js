@@ -36,6 +36,9 @@ import {
   niceCeil,
   formatPeriodUnit,
   formatRelativeDuration,
+  formatTimeRange,
+  formatTimeRangeNumeric,
+  timeRangeLabelWidthCh,
   findHoveredBucket,
   getSeasonReleaseMarkers,
   getSeasonReleaseTs,
@@ -1183,4 +1186,51 @@ test("300k synthetic trades detect bank transfers and aggregate well under 500ms
   assert.equal(inAgg.bankCount, 3000);
   assert.ok(outAgg.paidBuckets.length > 0);
   assert.ok(elapsedMs < 500, `Expected < 500ms, got ${elapsedMs.toFixed(1)}ms`);
+});
+
+test("timeRangeLabelWidthCh is constant per zoom scale and covers every rendering of that span", () => {
+  const day = 86400;
+  const at = (y, m, d) => Math.floor(new Date(y, m, d, 12).getTime() / 1000);
+
+  // Same 28-day span, different actual dates (same-month, cross-month,
+  // cross-year): identical width, and at least the longest rendering.
+  const widths28 = [
+    timeRangeLabelWidthCh(at(2026, 0, 3), at(2026, 0, 3) + 28 * day),
+    timeRangeLabelWidthCh(at(2026, 10, 14), at(2026, 10, 14) + 28 * day),
+    timeRangeLabelWidthCh(at(2025, 11, 20), at(2025, 11, 20) + 28 * day),
+  ];
+  assert.equal(widths28[0], widths28[1]);
+  assert.equal(widths28[1], widths28[2]);
+  for (const start of [at(2026, 0, 3), at(2026, 10, 14), at(2025, 11, 20)]) {
+    assert.ok(widths28[0] >= formatTimeRangeNumeric(start, start + 28 * day).length);
+  }
+
+  // Numeric rendering is fixed-length, so shorter spans need no less room
+  // than longer ones — the width is exact, not provisioned slack.
+  const width7d = timeRangeLabelWidthCh(at(2026, 0, 3), at(2026, 0, 3) + 7 * day);
+  assert.equal(width7d, widths28[0]);
+  assert.ok(width7d >= formatTimeRangeNumeric(at(2026, 0, 3), at(2026, 0, 3) + 7 * day).length);
+
+  assert.equal(timeRangeLabelWidthCh(null, at(2026, 0, 3)), 0);
+  assert.equal(timeRangeLabelWidthCh(at(2026, 0, 3), null), 0);
+});
+
+test("formatTimeRangeNumeric is zero-padded ISO with fixed length in both branches", () => {
+  const at = (y, m, d, h = 12, min = 0) => Math.floor(new Date(y, m, d, h, min).getTime() / 1000);
+
+  const multi = formatTimeRangeNumeric(at(2024, 5, 5), at(2024, 9, 8));
+  assert.equal(multi, "2024-06-05 – 2024-10-08");
+  assert.equal(multi.length, 23);
+
+  const sameMonth = formatTimeRangeNumeric(at(2026, 11, 3), at(2026, 11, 12));
+  assert.equal(sameMonth, "2026-12-03 – 2026-12-12");
+  assert.equal(sameMonth.length, 23);
+
+  const sameDay = formatTimeRangeNumeric(at(2026, 11, 3, 9, 5), at(2026, 11, 3, 15, 30));
+  assert.equal(sameDay, "2026-12-03, 09:05–15:30");
+  assert.equal(sameDay.length, 23);
+
+  assert.equal(formatTimeRangeNumeric(null, at(2026, 11, 3)), "");
+  // The friendly formatter is unchanged for tooltips/table footers.
+  assert.equal(formatTimeRange(at(2024, 5, 5), at(2024, 9, 8)), "5 Jun – 8 Oct 2024");
 });

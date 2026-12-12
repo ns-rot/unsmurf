@@ -13,6 +13,18 @@
 @tailwind utilities;
 
 @layer components {
+  /* Date label between the range-stepper chevrons (NationAlert, CardView).
+     The friendly formatTimeRange has four formats of very different
+     lengths, so the stepper shows the fixed-length numeric variant
+     (formatTimeRangeNumeric: always 23 chars) and its width is set inline
+     per zoom scale (timeRangeLabelWidthCh in tradePlotUtils), keeping the
+     chevron buttons stationary while stepping. Text is centred. */
+  .range-stepper-label {
+    display: inline-block;
+    text-align: center;
+    white-space: nowrap;
+  }
+
   .mobile-bottom-nav {
     top: calc(var(--visual-viewport-offset-top, 0px) + var(--visual-viewport-height, 100dvh) - 4rem);
     bottom: auto;

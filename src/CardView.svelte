@@ -30,6 +30,8 @@
     getRangeWindow,
     stepTimeWindow,
     formatTimeRange,
+    formatTimeRangeNumeric,
+    timeRangeLabelWidthCh,
     buildRollingAverage,
     getAllRangeWindow,
     getSeasonReleaseTs,
@@ -368,6 +370,12 @@
   $: filterTitle = activeTimeWindow
     ? formatTimeRange(activeTimeWindow[0], activeTimeWindow[1])
     : "";
+  $: filterWidthCh = activeTimeWindow
+    ? timeRangeLabelWidthCh(activeTimeWindow[0], activeTimeWindow[1])
+    : 0;
+  $: filterRangeLabel = activeTimeWindow
+    ? formatTimeRangeNumeric(activeTimeWindow[0], activeTimeWindow[1])
+    : "";
 
   $: visibleTrades = activeTimeWindow
     ? trades.filter(
@@ -581,7 +589,7 @@
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="w-3 h-3" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
           </button>
-          <span class="whitespace-nowrap">{filterTitle}</span>
+          <span class="range-stepper-label max-sm:flex-1" style={filterWidthCh ? `min-width:${filterWidthCh}ch` : undefined}>{filterRangeLabel || filterTitle}</span>
           <button
             type="button"
             disabled={loading || !canStepNewer}
