@@ -593,6 +593,27 @@ export function makeRows(
   return records.filter(filterCondition).map((r) => buildTradeRow(r, role, includePrice, context, includeCard, snapshot));
 }
 
+// Row markers for detail tables: a small coloured dot prefixed to the first
+// cell flagging bank-transfer legs (slate) and backing buys (emerald), so
+// marking costs no extra column width in narrow tables.
+export function prependMarker(row, kind) {
+  if (!kind || !row || row.length === 0) return row;
+  const dot =
+    kind === "bank"
+      ? `<span class="inline-block w-2 h-2 rounded-full bg-slate-500 mr-1 align-middle" role="img" aria-label="Bank transfer" title="Bank transfer"></span>`
+      : kind === "backed"
+        ? `<span class="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1 align-middle" role="img" aria-label="Backed buy" title="Backed buy"></span>`
+        : "";
+  if (!dot) return row;
+  const label = kind === "bank" ? "Bank transfer " : "Backed buy ";
+  const first = row[0];
+  const markedFirst =
+    typeof first === "object" && first !== null
+      ? { ...first, value: `${dot}${first.value ?? ""}`, copy: `${label}${first.copy ?? ""}` }
+      : { value: `${dot}${first ?? ""}`, copy: label };
+  return [markedFirst, ...row.slice(1)];
+}
+
 // Single-record builders for lazy row materialization in the detailed
 // tables (CollapsibleTable only builds rows it actually renders).
 export function makeTradeRow(record, role, context) {

@@ -235,6 +235,24 @@ import {
     setQueryParam("group", view === "card" ? "card" : null);
   }
 
+  // Per-trade row markers for the by-card view's detail tables: bank-transfer
+  // paid legs (slate "Bank") and backing buys at a backed card's fixed price
+  // (emerald "Backed"), keyed by raw record identity.
+  $: cardRowMarkers = (() => {
+    if (groupView !== "card") return null;
+    const grouped = groupTradesByCard(visibleBuys, visibleSells, resolveCardMaster);
+    const map = new Map();
+    for (const g of grouped.groups) {
+      for (const r of g.bankPaid) map.set(r, "bank");
+    }
+    for (const g of grouped.backedGroups) {
+      for (const r of g.buys) {
+        if (r.price === g.backedPrice) map.set(r, "backed");
+      }
+    }
+    return map.size > 0 ? map : null;
+  })();
+
 
   $: buyTallyTrades =
     $settingsStore && tallyCounts(visibleBuys, "seller", true, "tallyReceived");
@@ -863,6 +881,7 @@ import {
             {filterLabel}
             {filterTitle}
             {allTimeCounts}
+            rowMarkers={cardRowMarkers}
             onShowAll={handleShowAll}
             globalSearch={resultsSearchQuery}
           />

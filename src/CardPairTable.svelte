@@ -6,6 +6,7 @@
     makeCardPaidRow,
     makeCardGiftPairRow,
     cardTradeSearchText,
+    prependMarker,
   } from './dataUtils.js';
 
   export let loading = false;
@@ -18,6 +19,10 @@
   export let allTimeCount = null;
   export let onShowAll = null;
   export let globalSearch = "";
+
+  // Optional Map<record, "bank"|"backed">: flags bank-transfer legs and
+  // backing buys with a coloured dot on the first cell of those rows.
+  export let rowMarkers = null;
 
   // Below this width the five-column paid table no longer fits on phones, so
   // Price and Avg share one column and stack instead of forcing a scroll.
@@ -41,10 +46,13 @@
       {columns}
       rowsKey={subset}
       totalRows={subset.length}
-      getRow={(i) => paid
-        ? makeCardPaidRow(subset[i], "detailedReceived", avgSeries, compact)
-        : makeCardGiftPairRow(subset[i], "detailedReceived", avgSeries)}
-      getSearchDocument={(i) => cardTradeSearchText(subset[i], paid ? avgSeries : null)}
+      getRow={(i) => {
+        const base = paid
+          ? makeCardPaidRow(subset[i], "detailedReceived", avgSeries, compact)
+          : makeCardGiftPairRow(subset[i], "detailedReceived", avgSeries);
+        return rowMarkers ? prependMarker(base, rowMarkers.get(subset[i]) ?? null) : base;
+      }}
+      getSearchDocument={(i) => `${rowMarkers?.get(subset[i]) ?? ""} ${cardTradeSearchText(subset[i], paid ? avgSeries : null)}`}
       defaultRows={25}
       increment={25}
       {filterLabel}

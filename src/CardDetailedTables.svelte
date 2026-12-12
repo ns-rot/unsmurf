@@ -15,6 +15,9 @@
 
   export let globalSearch = "";
 
+  // Optional Map<record, "bank"|"backed"> passed through to CardPairTable.
+  export let rowMarkers = null;
+
   // Row HTML depends on theme only through the midnight pill; key on the
   // derived boolean (tracking OS theme for `system`) instead of raw theme
   // so plain light/dark switches don't remount and rebuild every table.
@@ -71,6 +74,7 @@
         {filterTitle}
         {allTimeCount}
         {globalSearch}
+        {rowMarkers}
         {onShowAll}
       />
     </div>

@@ -437,6 +437,14 @@
   // Backing/transfer usage for the visible range, shared between the usage
   // tables and the per-trade row markers in the detail tables below.
   $: cardUsage = analyzeCardUsage(visibleTrades, resolveCardMaster);
+  $: cardRowMarkers = (() => {
+    const map = new Map();
+    for (const r of cardUsage.bankPaidRecords) map.set(r, "bank");
+    for (const r of cardUsage.bankGiftRecords) map.set(r, "bank");
+    for (const r of cardUsage.backedBuyRecords) map.set(r, "backed");
+    return map.size > 0 ? map : null;
+  })();
+
   $: giftFlow = $settingsStore && buildGiftFlow(visibleTrades, "gifts");
   $: tradeFlow = $settingsStore && buildGiftFlow(visibleTrades, "trades");
 
@@ -817,6 +825,7 @@
         <CardDetailedTables
           loading={false}
           trades={visibleTrades}
+          rowMarkers={cardRowMarkers}
           avgSeries={rollingAverage}
           {filterLabel}
           {filterTitle}

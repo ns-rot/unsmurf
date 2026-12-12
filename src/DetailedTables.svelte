@@ -3,7 +3,7 @@
   import CollapsibleTable from './CollapsibleTable.svelte';
   import LoadingTable from './LoadingTable.svelte';
   import { settingsStore } from './settingsStore';
-  import { makeGiftRow, makeTradeRow, tradeSearchText } from './dataUtils.js';
+  import { makeGiftRow, makeTradeRow, tradeSearchText, prependMarker } from './dataUtils.js';
 
   export let loading;
   export let buys = [];
@@ -16,6 +16,10 @@
   export let onShowAll = null;
 
   export let globalSearch = "";
+
+  // Optional Map<record, "bank"|"backed">: flags bank-transfer legs and
+  // backing buys with a coloured dot on the first cell of those rows.
+  export let rowMarkers = null;
 
   // Rows are built lazily by CollapsibleTable (factory mode): subsets here
   // are just filtered record references — no row HTML is built for trades
@@ -82,8 +86,11 @@
           {columns}
           rowsKey={subset}
           totalRows={subset.length}
-          getRow={(i) => kind === 'gift' ? makeGiftRow(subset[i], role, context) : makeTradeRow(subset[i], role, context)}
-          getSearchDocument={(i) => tradeSearchText(subset[i], role)}
+          getRow={(i) => {
+            const base = kind === 'gift' ? makeGiftRow(subset[i], role, context) : makeTradeRow(subset[i], role, context);
+            return rowMarkers ? prependMarker(base, rowMarkers.get(subset[i]) ?? null) : base;
+          }}
+          getSearchDocument={(i) => `${rowMarkers?.get(subset[i]) ?? ""} ${tradeSearchText(subset[i], role)}`}
           defaultRows={25}
           increment={25}
           {filterLabel}
