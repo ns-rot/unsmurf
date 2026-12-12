@@ -1135,6 +1135,11 @@ body:is(.dark *){
   height: 1.25rem;
 }
 
+.size-7{
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
 .size-8{
   width: 2rem;
   height: 2rem;
@@ -2177,10 +2182,6 @@ body:is(.dark *){
 .bg-white{
   --tw-bg-opacity: 1;
   background-color: rgb(255 255 255 / var(--tw-bg-opacity, 1));
-}
-
-.bg-white\/70{
-  background-color: rgb(255 255 255 / 0.7);
 }
 
 .bg-white\/95{
@@ -3396,10 +3397,6 @@ textarea:focus-visible,
 
 .dark\:bg-gray-800\/60:is(.dark *){
   background-color: rgb(31 41 55 / 0.6);
-}
-
-.dark\:bg-gray-800\/70:is(.dark *){
-  background-color: rgb(31 41 55 / 0.7);
 }
 
 .dark\:bg-gray-900:is(.dark *){
