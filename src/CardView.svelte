@@ -787,6 +787,16 @@
           />
         </div>
 
+        <CardUsageTables
+          trades={visibleTrades}
+          usage={cardUsage}
+          resolveMaster={resolveCardMaster}
+          {filterLabel}
+          {filterTitle}
+          onShowAll={handleShowAll}
+          globalSearch={resultsSearchQuery}
+        />
+
         <TallyTables
           loading={false}
           {sellTallyGifts}
