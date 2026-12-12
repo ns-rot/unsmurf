@@ -10,6 +10,7 @@ import {
 } from "./settingsUtils.js";
 import { useSettings } from "./settingsStore.js";
 import { createVersionedStorage } from "./storageUtils.js";
+import { fetchMakiWithFailover } from "./makiEndpoint.js";
 import { nationTradesBucket, cardTradesBucket, sincetimeForWatermark } from "./tradeCache.js";
 import { findRollingAverageAt, pickRandomSeason, roundAvg, getSeasonReleaseTs } from "./tradePlotUtils.js";
 import {
@@ -168,26 +169,30 @@ export function setQueryParam(name, value) {
 // shape stays backward compatible ({ trades, cacheTime }) and additionally
 // exposes `source`/`stale` and, when a stale entry is served, invokes
 // `options.onUpdate(freshResult)` once background revalidation lands.
-async function fetchTradesArray(url) {
-  const response = await fetch(url);
-  if (!response.ok) {
-    // Maki answers zero-result selections on /api/trades with HTTP 500 and
-    // this exact body (its handler reads `.count` off an undefined aggregate
-    // row) instead of {"trades":[]} — verified live for buyer/seller/card
-    // queries matching nothing. That is an empty result, not a failure:
-    // treat it as [] so empty nations/cards show their empty state rather
-    // than an error banner. Any other 500 still throws.
-    if (response.status === 500) {
-      const bodyText = await response.text().catch(() => "");
-      if (bodyText.includes("reading 'count'")) return [];
+// `path` is mirror-relative ("/api/trades?..."): makiEndpoint resolves
+// it against the currently preferred Maki mirror and fails over to the
+// other mirror when the request (or the parse below) throws.
+async function fetchTradesArray(path) {
+  return fetchMakiWithFailover(path, async (response) => {
+    if (!response.ok) {
+      // Maki answers zero-result selections on /api/trades with HTTP 500 and
+      // this exact body (its handler reads `.count` off an undefined aggregate
+      // row) instead of {"trades":[]} — verified live for buyer/seller/card
+      // queries matching nothing. That is an empty result, not a failure:
+      // treat it as [] so empty nations/cards show their empty state rather
+      // than an error banner. Any other 500 still throws (and fails over).
+      if (response.status === 500) {
+        const bodyText = await response.text().catch(() => "");
+        if (bodyText.includes("reading 'count'")) return [];
+      }
+      throw new Error(`Failed to fetch trades (${response.status})`);
     }
-    throw new Error(`Failed to fetch trades (${response.status})`);
-  }
-  const data = await response.json();
-  if (!Array.isArray(data?.trades)) {
-    throw new Error("Unexpected trades response: missing trades array");
-  }
-  return data.trades;
+    const data = await response.json();
+    if (!Array.isArray(data?.trades)) {
+      throw new Error("Unexpected trades response: missing trades array");
+    }
+    return data.trades;
+  });
 }
 
 function tradeFetchResult(result) {
@@ -216,14 +221,14 @@ function adaptTradeOnUpdate(options) {
 // Fetch data from the API
 export async function fetchData(role, nationId, forceRefresh = false, options = {}) {
   const canonicalNationId = canonicalizeName(nationId);
-  const baseUrl = `https://maki.kractero.com/api/trades?limit=-1&${role}=${canonicalNationId}&category=All&sortval=Timestamp&sortorder=Desc`;
+  const basePath = `/api/trades?limit=-1&${role}=${canonicalNationId}&category=All&sortval=Timestamp&sortorder=Desc`;
   try {
     const result = await nationTradesBucket.fetchThrough(`${role}:${canonicalNationId}`, {
       forceRefresh,
       fullRefresh: !!options.fullRefresh,
       onUpdate: adaptTradeOnUpdate(options),
-      loadFull: () => fetchTradesArray(baseUrl),
-      loadDelta: (since) => fetchTradesArray(`${baseUrl}&sincetime=${encodeURIComponent(since)}`),
+      loadFull: () => fetchTradesArray(basePath),
+      loadDelta: (since) => fetchTradesArray(`${basePath}&sincetime=${encodeURIComponent(since)}`),
     });
     return tradeFetchResult(result);
   } catch (err) {
@@ -234,7 +239,7 @@ export async function fetchData(role, nationId, forceRefresh = false, options = 
 
 // Fetch all trades for a single card (card_id + season) from the Maki API.
 export async function fetchCardData(cardId, season, forceRefresh = false, options = {}) {
-  const baseUrl = `https://maki.kractero.com/api/trades?limit=-1&cardid=${encodeURIComponent(cardId)}&season=${encodeURIComponent(season)}&category=All&sortval=Timestamp&sortorder=Desc`;
+  const basePath = `/api/trades?limit=-1&cardid=${encodeURIComponent(cardId)}&season=${encodeURIComponent(season)}&category=All&sortval=Timestamp&sortorder=Desc`;
   // Card queries are Maki's slow path (~3-4s even for tiny results, vs ~1s
   // for nation queries). Bounding full fetches by season start (minus a
   // 7-day buffer, covering any release-timestamp discrepancy) measured
@@ -242,14 +247,14 @@ export async function fetchCardData(cardId, season, forceRefresh = false, option
   // necessarily after its release. Delta syncs keep their own sincetime.
   const seasonReleaseTs = getSeasonReleaseTs(season);
   const seasonSince = seasonReleaseTs == null ? null : sincetimeForWatermark(seasonReleaseTs, 7);
-  const fullUrl = seasonSince ? `${baseUrl}&sincetime=${encodeURIComponent(seasonSince)}` : baseUrl;
+  const fullPath = seasonSince ? `${basePath}&sincetime=${encodeURIComponent(seasonSince)}` : basePath;
   try {
     const result = await cardTradesBucket.fetchThrough(`${cardId}_${season}`, {
       forceRefresh,
       fullRefresh: !!options.fullRefresh,
       onUpdate: adaptTradeOnUpdate(options),
-      loadFull: () => fetchTradesArray(fullUrl),
-      loadDelta: (since) => fetchTradesArray(`${baseUrl}&sincetime=${encodeURIComponent(since)}`),
+      loadFull: () => fetchTradesArray(fullPath),
+      loadDelta: (since) => fetchTradesArray(`${basePath}&sincetime=${encodeURIComponent(since)}`),
     });
     return tradeFetchResult(result);
   } catch (err) {
@@ -1167,15 +1172,17 @@ export async function refillRandomCandidates() {
   const d = new Date(day);
   d.setDate(d.getDate() + 1);
   const beforetime = fmtDate(d);
-  const url = `https://maki.kractero.com/api/trades-paginated?page=${page}&maxprice=0&sincetime=${day}&beforetime=${beforetime}&limit=50`;
+  const path = `/api/trades-paginated?page=${page}&maxprice=0&sincetime=${day}&beforetime=${beforetime}&limit=50`;
 
   let trades;
   try {
-    const response = await fetch(url);
-    if (!response.ok) return "error";
-    const data = await response.json();
-    trades = data?.trades || data || [];
-    if (!Array.isArray(trades)) return "error";
+    trades = await fetchMakiWithFailover(path, async (response) => {
+      if (!response.ok) throw new Error(`Failed to fetch trades-paginated (${response.status})`);
+      const data = await response.json();
+      const result = data?.trades || data || [];
+      if (!Array.isArray(result)) throw new Error("Unexpected trades-paginated response");
+      return result;
+    });
   } catch (e) {
     console.error("Random candidate refill failed:", e);
     return "error";

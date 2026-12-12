@@ -122,8 +122,10 @@ test("fetchData/fetchCardData: Maki zero-result 500 is an empty result, other 50
   const emptyBody = JSON.stringify({ error: "Cannot read properties of undefined (reading 'count')" });
   try {
     let calls = 0;
-    globalThis.fetch = async () => {
-      calls++;
+    globalThis.fetch = async (url) => {
+      // Count only /api/trades calls; /api/tradestotal probes (endpoint
+      // selection in makiEndpoint.js) also go through fetch now.
+      if (String(url).includes("/api/trades?")) calls++;
       return { ok: false, status: 500, text: async () => emptyBody };
     };
     const empty = await fetchData("buyer", "empty_nation_alpha");
@@ -168,14 +170,18 @@ test("fetchCardData: full fetch bounds sincetime to season start (minus buffer);
   };
   try {
     await fetchCardData("777000001", "4");
-    assert.equal(urls.length, 1);
+    // Filter out /api/tradestotal probes (endpoint selection), which may
+    // or may not fire depending on probe freshness.
+    const season4Urls = urls.filter((u) => u.includes("/api/trades?"));
+    assert.equal(season4Urls.length, 1);
     // Season 4 release 2024-12-30 minus 7d buffer = 2024-12-23.
-    assert.ok(urls[0].includes("sincetime=2024-12-23"), urls[0]);
+    assert.ok(season4Urls[0].includes("sincetime=2024-12-23"), season4Urls[0]);
 
     urls.length = 0;
     await fetchCardData("777000002", "99");
-    assert.equal(urls.length, 1);
-    assert.ok(!urls[0].includes("sincetime="), `unknown season must not be bounded: ${urls[0]}`);
+    const unknownUrls = urls.filter((u) => u.includes("/api/trades?"));
+    assert.equal(unknownUrls.length, 1);
+    assert.ok(!unknownUrls[0].includes("sincetime="), `unknown season must not be bounded: ${unknownUrls[0]}`);
   } finally {
     globalThis.fetch = originalFetch;
   }
