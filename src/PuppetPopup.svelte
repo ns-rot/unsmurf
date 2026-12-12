@@ -1,11 +1,13 @@
 <script>
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, flushSync } from "svelte";
   import { isNationCurrent, countActivePuppets, findPuppetmaster, puppetMasterCache, masterToPuppetsCache } from "./sheetFetch.js";
   import { canonicalizeName, createNaturalCompare, classicNaturalCompare } from "./settingsUtils.js";
   import { getNationLink } from "./dataUtils.js";
   import { settingsStore } from "./settingsStore.js";
 
   // Props
+  import { slog, scrollDebugEnabled } from "./scrollDebug";
+  import { createWindowPhase, stepWindowPhase, applyWindowPhase2 } from "./windowGuard";
   export let nationName = "";
   export let puppetCount = 0;
   export let puppetList = [];
@@ -136,6 +138,19 @@
   let scrollContainer;
   let containerHeight = 0;
   let containerWidth = 0;
+  // Exact row heights measured in a hidden clone (see measurePopupRows):
+  // the char-count estimator below is only the initial fallback. Clone
+  // slices overwrite it progressively; changes to rows inside the current
+  // window are deferred (pending) so settling never shifts visible rows.
+  // Exact row heights, measured synchronously in a hidden clone whenever
+  // the measure key (list/columns/width/source dots) or fonts change.
+  // Heights are constants between measures: no estimates, no settling.
+  let popupHeights = [];
+  let popupCloneProgress = 0;
+  let popupScrollRaf = 0;
+  let popupMeasureTimer = 0;
+  let popupMeasureKey = "";
+  let popupMeasureKeyNow = "";
   // Seed from the real viewport: starting at 0 made the first paint use
   // the 2-column layout until bind:innerWidth landed.
   let windowWidth = typeof window !== "undefined" ? window.innerWidth : 0;
@@ -151,20 +166,15 @@
   })();
 
   // Virtual window: chunk into visual rows (matching the CSS column
-  // breakpoints), estimate row heights from wrapped-line counts, prefix-
-  // sum them, and render only the rows overlapping the scroll viewport
-  // (plus overscan). Spacer heights above/below preserve total scroll
-  // height, so the scrollbar thumb size/position stay truthful.
-  // Row heights are a PURE function of (list, column count, container
-  // width) — estimated from wrapped-line counts, never adjusted from
-  // measurements. A previous version fed measured heights back through
-  // a global calibration ratio, which rescaled every unmeasured row on
-  // each measurement: row tops kept shifting between seeks, so landing
-  // positions drifted and repeated seeks to the same letter landed in
-  // different places. With pure heights, spacers, pinned rows and
-  // rowTops agree by construction and seeks are deterministic. Estimate
-  // accuracy now only affects whitespace/clipping, not positions — the
-  // /9 divisor and the word-wrap simulation err on the tall side.
+  // breakpoints), prefix-sum row heights, and render only the rows
+  // overlapping the scroll viewport (plus overscan). Spacer heights
+  // above/below preserve total scroll height, so the scrollbar thumb
+  // size/position stay truthful.
+  // Heights are measured exactly and synchronously in a hidden clone
+  // (same markup/classes at the real fractional container width) whenever
+  // the list/columns/width/fonts change. Between measures they are
+  // constants: pinned rows, spacers and rowTops agree by construction —
+  // no clipping, no whitespace variance, no settling, deterministic seeks.
   // NOTE: no reactive reset block here — one that assigns listScrollTop
   // re-runs whenever listScrollTop changes, which would snap every
   // programmatic jump (and manual scroll) back to the top. Resetting is
@@ -181,42 +191,97 @@
     }
     return rows;
   })();
-  // Greedy word-wrap line count at a given chars/line budget. Long
   // words break anywhere (the link uses overflow-wrap:anywhere).
-  function estimateWrappedLines(text, charsPerLine) {
-    let lines = 1;
-    let cur = 0;
-    for (const word of text.split(" ")) {
-      const len = word.length;
-      if (len === 0) continue;
-      if (cur > 0 && cur + 1 + len <= charsPerLine) {
-        cur += 1 + len;
-        continue;
-      }
-      if (cur > 0) lines++;
-      if (len <= charsPerLine) {
-        cur = len;
-      } else {
-        const extra = Math.floor((len - 1) / charsPerLine);
-        lines += extra;
-        cur = len - extra * charsPerLine;
-      }
-    }
-    return lines;
+  $: rowHeights = virtualRows.map((_, i) => popupHeights[i] ?? ROW_HEIGHT);
+  $: popupMeasureKeyNow = [
+    numColumns,
+    containerWidth,
+    $settingsStore.showSource ? 1 : 0,
+    sortMode,
+    sortedPuppetList.length,
+    sortedPuppetList[0] || "",
+    sortedPuppetList[sortedPuppetList.length - 1] || "",
+  ].join("|");
+  // Clone heights are only exact under the real font: measuring in the
+  // fallback font freezes wrong wraps/heights. Wait for fonts.ready, and
+  // re-measure if a late subset (loadingdone) swaps glyphs later.
+  let popupFontsReady = false;
+  $: if (containerWidth > 0 && popupFontsReady && popupMeasureKeyNow && popupMeasureKeyNow !== popupMeasureKey) {
+    const key = popupMeasureKeyNow;
+    clearTimeout(popupMeasureTimer);
+    // First measure is immediate; re-measures debounce so a resize drag
+    // does not freeze on every tick (old heights serve until then).
+    popupMeasureTimer = setTimeout(() => {
+      if (popupMeasureKeyNow === key) measureAllPopupRows();
+    }, popupHeights.length ? 150 : 0);
   }
-  $: estimatedRowHeights = virtualRows.map((row) => {
-    // Prefer the scroll container's real width over guessing the popup
-    // is 75% of the viewport (scrollbar, padding, <640px cases drift).
-    const popupW = containerWidth || (windowWidth < 640 ? windowWidth * 0.95 : windowWidth * 0.75);
-    const colW = Math.max(60, (popupW - 72) / Math.max(1, numColumns) - 8);
-    const charsPerLine = Math.max(6, Math.floor((colW - 28) / 9));
-    let h = ROW_HEIGHT;
-    for (const p of row) {
-      h = Math.max(h, estimateWrappedLines(p, charsPerLine) * 20 + 8);
+
+  function escapePopupHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  // Measure visual rows [from, to) in a hidden clone appended to the
+  // scroll container (same padding classes and item markup as the real
+  // list, at the real content width) and read their true heights.
+  function measurePopupRows(from, to) {
+    const sc = scrollContainer;
+    const heights = [];
+    if (!sc || from >= to) return heights;
+    const wrap = document.createElement("div");
+    wrap.setAttribute("aria-hidden", "true");
+    wrap.style.cssText = "position:absolute;top:0;left:0;visibility:hidden;pointer-events:none;";
+    // Fractional content width (rect minus scrollbar): clientWidth rounds
+    // up to an integer, and a sub-pixel width difference flips borderline
+    // word wraps (clone 3 lines vs real 4 -> clipped names).
+    const scrollbarW = sc.offsetWidth - sc.clientWidth;
+    wrap.style.width = `${sc.getBoundingClientRect().width - scrollbarW}px`;
+    let html = `<div class="pl-3 pr-14 sm:pl-4 sm:pr-14">`;
+    for (let r = from; r < to; r++) {
+      const row = virtualRows[r] || [];
+      html += `<div class="flex w-full">`;
+      for (const puppet of row) {
+        html += `<div class="w-1/2 sm:w-1/3 md:w-1/4 lg:w-1/5 xl:w-1/6 pb-2 text-left transition-colors whitespace-normal break-words overflow-hidden flex items-start pr-2" style="min-height: ${ROW_HEIGHT}px;">`;
+        html += `<span class="block w-full leading-tight flex items-start gap-1.5 min-w-0">`;
+        if (!isNationCurrent(canonicalizeName(puppet))) {
+          html += `<span class="font-sans select-none text-red-600 dark:text-red-400 flex-shrink-0">&#xe000;</span>`;
+        }
+        if ($settingsStore.showSource) {
+          const srcs = getSourceSheets(puppet);
+          if (srcs.length === 1) {
+            html += `<span class="w-2 h-2 rounded-full flex-shrink-0 mt-1 ${sourceColors[srcs[0]] || "bg-gray-500"}"></span>`;
+          } else if (srcs.length > 1) {
+            html += `<span class="w-2 h-2 rounded-full flex-shrink-0 mt-1" style="background: conic-gradient(${conicStops(srcs)})"></span>`;
+          }
+        }
+        html += `<a href="#" class="text-gray-900 hover:text-gray-600 dark:text-gray-100 dark:hover:text-gray-400 no-underline hover:underline min-w-0 break-words" style="overflow-wrap: anywhere; word-break: break-word;">${escapePopupHtml(puppet)}</a>`;
+        html += `</span></div>`;
+      }
+      html += `</div>`;
     }
-    return h;
-  });
-  $: rowHeights = estimatedRowHeights;
+    html += `</div>`;
+    wrap.innerHTML = html;
+    sc.appendChild(wrap);
+    const trs = wrap.querySelectorAll(":scope > div > div");
+    for (let i = 0; i < trs.length; i++) heights.push(trs[i].getBoundingClientRect().height);
+    wrap.remove();
+    return heights;
+  }
+
+  function measureAllPopupRows() {
+    const dbgPrevTotal = totalVirtualHeight;
+    popupMeasureKey = popupMeasureKeyNow;
+    const total = virtualRows.length;
+    const values = measurePopupRows(0, total);
+    if (values.length === total) {
+      popupHeights = values;
+      popupCloneProgress = total;
+    }
+    if (scrollDebugEnabled()) {
+      const nt = values.reduce((a, b) => a + b, 0);
+      slog(`popup-measure rows=${total} cols=${numColumns} width=${Math.round(containerWidth)} total=${Math.round(dbgPrevTotal)}->${Math.round(nt)} scrollTop=${scrollContainer ? Math.round(scrollContainer.scrollTop) : -1} scrollH=${scrollContainer ? scrollContainer.scrollHeight : -1}`);
+    }
+  }
+
   $: rowTops = (() => {
     const tops = [];
     let y = 0;
@@ -227,7 +292,7 @@
     return tops;
   })();
   $: totalVirtualHeight = rowHeights.reduce((a, b) => a + b, 0);
-  $: startRow = (() => {
+  $: rawStartRow = (() => {
     const target = Math.max(0, listScrollTop - OVERSCAN_PX);
     let lo = 0;
     let hi = Math.max(0, rowHeights.length - 1);
@@ -241,7 +306,23 @@
     }
     return ans;
   })();
-  $: endRow = (() => {
+  // Bottom freeze (mirrors CollapsibleTable): once the window reaches
+  // the last row, stop dropping rows from its top. Swapping there is
+  // observable mid-update by the browser's scroll validation, which
+  // transiently shrinks the scrollable height and clamps scrollTop
+  // back up — the stuck-at-the-end loop. Extra rendered rows are cheap.
+  let popupBottomStart = -1;
+  // Ratchet: in the bottom zone the frozen start only ever moves DOWN
+  // (following clamp excursions), never back up — mirroring
+  // CollapsibleTable, whose freeze compares against the current
+  // rendered start. A fixed frozen value would swap rows back in on
+  // every return from a clamp excursion and re-create the transient.
+  $: if (targetEnd < rowHeights.length - 3) popupBottomStart = -1;
+  else if (targetEnd >= rowHeights.length - 1 && (popupBottomStart < 0 || rawStartRow < popupBottomStart)) popupBottomStart = rawStartRow;
+  $: targetStart = targetEnd >= rowHeights.length - 3 && popupBottomStart >= 0
+    ? Math.min(rawStartRow, popupBottomStart)
+    : rawStartRow;
+  $: targetEnd = (() => {
     const target = listScrollTop + (containerHeight || 600) + OVERSCAN_PX;
     let lo = 0;
     let hi = Math.max(0, rowHeights.length - 1);
@@ -255,9 +336,44 @@
     }
     return ans;
   })();
-  $: visibleRows = virtualRows.slice(startRow, endRow + 1).map((row, r) => ({ row, index: startRow + r }));
-  $: topSpacerH = rowTops[startRow] || 0;
-  $: bottomSpacerH = Math.max(0, totalVirtualHeight - (rowTops[endRow] + (rowHeights[endRow] || 0)));
+  // Two-phase window swap via the shared guard in windowGuard.js
+  // (pattern documented there): shrinking swaps grow the tail guard
+  // first so no painted frame is ever shorter than steady state.
+  const winPhase = createWindowPhase();
+  let renderStart = 0;
+  let renderEnd = -1;
+  let tailGuardH = 0;
+  // syncRendered re-steps after phase 2: targets may have moved during
+  // the pending frame, and nothing else would re-trigger the step
+  // (the previous inline version self-triggered via its own assignments).
+  const syncRendered = () => {
+    // Two-phase only matters near the bottom, where a transient shrink
+    // can bind scroll clamping. Elsewhere (including seeks) swaps apply
+    // immediately — a one-frame lag there only makes landings stale.
+    const nearBottom = targetEnd >= rowHeights.length - 3 || renderEnd >= rowHeights.length - 3;
+    const step = stepWindowPhase(winPhase, targetStart, targetEnd, rowTops, rowHeights, nearBottom);
+    renderStart = winPhase.renderStart;
+    renderEnd = winPhase.renderEnd;
+    tailGuardH = winPhase.tailGuardH;
+    if (step?.needsPhase2) {
+      requestAnimationFrame(() => {
+        applyWindowPhase2(winPhase, step.ts, step.te);
+        syncRendered();
+      });
+    }
+  };
+  $: {
+    void targetStart;
+    void targetEnd;
+    void rowTops;
+    void rowHeights;
+    syncRendered();
+  }
+  $: startRow = renderStart;
+  $: endRow = renderEnd;
+  $: visibleRows = virtualRows.slice(renderStart, renderEnd + 1).map((row, r) => ({ row, index: renderStart + r }));
+  $: topSpacerH = rowTops[renderStart] || 0;
+  $: bottomSpacerH = Math.max(0, totalVirtualHeight - (rowTops[renderEnd] + (rowHeights[renderEnd] || 0)));
 
   $: seekSections = (() => {
     if (sortedPuppetList.length === 0 || !containerHeight) return [];
@@ -493,9 +609,19 @@
     }
   }
 
+  let dbgLastPopupTop = 0;
   function handleListScroll() {
-    if (!scrollContainer) return;
-    listScrollTop = scrollContainer.scrollTop;
+    if (!scrollContainer || popupScrollRaf) return;
+    popupScrollRaf = requestAnimationFrame(() => {
+      popupScrollRaf = 0;
+      if (scrollContainer) {
+        if (scrollDebugEnabled() && scrollContainer.scrollTop < dbgLastPopupTop - 0.5) {
+          slog(`popup-scrollTop-decrease ${Math.round(dbgLastPopupTop)}->${Math.round(scrollContainer.scrollTop)} scrollH=${scrollContainer.scrollHeight} range=${startRow}-${endRow}`);
+        }
+        dbgLastPopupTop = scrollContainer.scrollTop;
+        listScrollTop = scrollContainer.scrollTop;
+      }
+    });
   }
 
   let closeBtn = null;
@@ -506,7 +632,22 @@
   onMount(() => {
     const opener = document.activeElement;
     closeBtn?.focus();
+    let cancelled = false;
+    document.fonts?.ready.then(() => {
+      if (!cancelled) popupFontsReady = true;
+    });
+    const onFontsDone = () => {
+      if (cancelled) return;
+      // A late subset changed glyph metrics: clear the key so the trigger
+      // re-measures (old heights serve until the new measure completes).
+      popupMeasureKey = "";
+    };
+    document.fonts?.addEventListener?.("loadingdone", onFontsDone);
     return () => {
+      cancelled = true;
+      document.fonts?.removeEventListener?.("loadingdone", onFontsDone);
+      if (popupMeasureTimer) clearTimeout(popupMeasureTimer);
+      if (popupScrollRaf) cancelAnimationFrame(popupScrollRaf);
       if (opener && opener !== document.body) opener.focus?.();
     };
   });
@@ -525,6 +666,7 @@
     aria-modal="true"
     aria-labelledby="puppet-popup-title"
     class="puppet-modal h-3/4 w-[95%] sm:w-3/4 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 rounded-lg shadow-2xl flex flex-col overflow-hidden border border-gray-200 dark:border-gray-700"
+    data-popup-progress={popupCloneProgress}
   >
     <!-- Header with title and close button -->
     <div
@@ -594,13 +736,17 @@
     <div class="flex-grow relative overflow-hidden flex">
       <div
         class="flex-grow pl-3 pr-14 py-4 sm:pl-4 sm:py-4 sm:pr-14 overflow-auto scroll-smooth"
+        style="overflow-anchor: none;"
         bind:this={scrollContainer}
         bind:clientHeight={containerHeight}
         bind:clientWidth={containerWidth}
         on:scroll={handleListScroll}
       >
         <!-- Virtualized rendering: spacers preserve the full scroll height
-             (truthful scrollbar) while only the visible window is built. -->
+             (truthful scrollbar) while only the visible window is built.
+             Gated on containerWidth>0 so fallback-width estimates never
+             paint (they would shift once the real width binds). -->
+        {#if containerWidth > 0}
         <div style="height: {topSpacerH}px" aria-hidden="true"></div>
         {#each visibleRows as { row, index: rowIndex } (rowIndex)}
           <!-- Row height pinned to its estimate: offsets stay exact no
@@ -656,6 +802,7 @@
           </div>
         {/each}
         <div style="height: {bottomSpacerH}px" aria-hidden="true"></div>
+        {/if}
 
         {#if $settingsStore.showSource && usedSources.length > 0}
           <!-- Legend for source colors -->
@@ -707,7 +854,10 @@
             For any inaccuracies, please contact the respective sheet owner.
           </p>
         </div>
-      </div>
+        <!-- Two-phase swap guard (see tailGuardH): only nonzero for the
+             single frame between growing it and dropping window rows. -->
+        <div style="height: {tailGuardH}px" aria-hidden="true"></div>
+        </div>
 
       <!-- Enhanced Sidebar -->
       {#if seekSections.length > 0}

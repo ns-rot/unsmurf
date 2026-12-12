@@ -215,6 +215,19 @@ body {
   scrollbar-gutter: stable;
 }
 
+/*
+ * Virtualized tables resize their spacers on every window shift. Without
+ * this, the browser's scroll-anchoring heuristic fights the spacer
+ * changes (it adjusts scrollTop based on a heuristic anchor node),
+ * which surfaces as bounce-back/stuck scrolling at slice boundaries.
+ * Our virtualizers rely on exact measured heights instead, so the
+ * browser must not second-guess scrollTop. (Same reason the popup
+ * scroll container sets overflow-anchor: none inline.)
+ */
+html {
+  overflow-anchor: none;
+}
+
 /* One predictable keyboard-focus treatment for buttons/links/selects.
    Inputs are deliberately excluded: they indicate focus with their own
    ring classes (or a focus-within wrapper ring), and a global outline on
