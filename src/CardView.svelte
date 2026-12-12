@@ -577,9 +577,9 @@
   <!-- Range selector + cache/refresh, inline right. Kept mounted while a new
        lookup is loading so the grid below does not jump up and back. -->
   {#if (lastCacheTime && trades.length > 0) || loading}
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 ml-auto min-h-[34px]">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 ml-auto min-h-[34px] max-sm:w-full">
       {#if isFiltered && filterTitle}
-        <div class="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+        <div class="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums max-sm:w-full">
           <button
             type="button"
             disabled={loading || !canStepOlder}
@@ -601,11 +601,11 @@
           </button>
         </div>
       {/if}
-      <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-fit max-w-full">
+      <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full w-fit max-w-full max-sm:order-first max-sm:w-full">
         {#if customZoom}
           <span
             aria-current="true"
-            class="px-3 py-1 rounded-full text-[11px] font-bold uppercase transition-all bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow"
+            class="shrink-0 px-3 py-1 rounded-full text-[11px] font-bold uppercase transition-all bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow"
           >
             Custom
           </span>
@@ -622,7 +622,7 @@
             disabled={loading || !enabled}
             aria-pressed={active}
             on:click={() => handleSelectRange(step.id)}
-            class="px-3 py-1 rounded-full text-[11px] font-bold uppercase transition-all {active
+            class="px-3 py-1 max-sm:flex-1 rounded-full text-[11px] font-bold uppercase transition-all {active
               ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow'
               : enabled
                 ? 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200'
@@ -655,7 +655,7 @@
 {/if}
 
 {#if lastCacheTime || loading || hasLookup}
-  <div class="mt-1.5 flex min-h-[18px] items-center justify-end gap-1.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+  <div class="mt-1.5 flex min-h-[18px] items-center justify-end max-sm:justify-center gap-1.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
     {#if lastCacheTime}
       <CacheRefresh cacheTime={lastCacheTime} onRefresh={() => loadCard(true)} loading={loading || revalidating} />
     {:else if loading}

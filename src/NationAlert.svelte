@@ -432,7 +432,7 @@
       {#if cacheTime}
         <div class="mt-2 px-0.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
           {#if hasRecords && isFiltered}
-            <div class="flex items-center gap-1.5 min-w-0">
+            <div class="flex items-center gap-1.5 min-w-0 w-full">
               {#if showStepControls}
                 <button
                   type="button"
@@ -451,7 +451,7 @@
               {/if}
 
               {#if filterTitle}
-                <span class="range-stepper-label" style={filterWidthCh ? `min-width:${filterWidthCh}ch` : undefined}>{filterRangeLabel || filterTitle}</span>
+                <span class="range-stepper-label flex-1" style={filterWidthCh ? `min-width:${filterWidthCh}ch` : undefined}>{filterRangeLabel || filterTitle}</span>
               {/if}
 
               {#if showStepControls}
@@ -473,7 +473,7 @@
             </div>
           {/if}
 
-          <div class="ml-auto shrink-0 flex items-center gap-1.5">
+          <div class="w-full flex items-center justify-center gap-1.5">
             {#if hasRecords && isFiltered}
               <span class="whitespace-nowrap" title={ratioTooltip || undefined}>
                 {formatLargeNumber(visibleCount)} / {formatLargeNumber(totalCount)}

@@ -257,7 +257,6 @@ import {
     return map.size > 0 ? map : null;
   })();
 
-
   $: buyTallyTrades =
     $settingsStore && tallyCounts(visibleBuys, "seller", true, "tallyReceived");
   $: buyTallyGifts =
