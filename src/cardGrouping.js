@@ -288,3 +288,183 @@ export function groupTradesByCard(buys, sells, resolveMasterOrOptions) {
     },
   };
 }
+
+/**
+ * Analyze one card's full trade history (Card Lookup) for backing and
+ * transfer usage, from the card's point of view:
+ *
+ * - Backing: buyers who repeatedly buy this card at one fixed price
+ *   (same thresholds as `groupTradesByCard`). Bank-transfer paid legs are
+ *   excluded, as are buys at the rarity's junk/floor price.
+ * - Transfer usage: paid trades matched 1-to-1 with an opposite-direction
+ *   gift between the same pair of nations (or puppetmaster groups, when a
+ *   resolver is given) within ±7 days — the same pairing rule the plot's
+ *   bank detection uses, generalized to a single card's history.
+ *
+ * @param {Array<object>} trades - all trades for one card (buyer + seller set)
+ * @param {Function|object} [resolveMasterOrOptions]
+ * @returns {{
+ *   backedBuyers: Array<{buyer: string, buys: number, modeCount: number, modePrice: number, sellers: number, spend: number}>,
+ *   transferPairs: number,
+ *   transferMoved: number,
+ *   transferByPair: Array<{from: string, to: string, pairs: number, moved: number}>
+ * }}
+ *   `transferByPair` follows the money: the paid leg's buyer pays the seller.
+ */
+export function analyzeCardUsage(trades, resolveMasterOrOptions) {
+  const options = normalizeOptions(resolveMasterOrOptions);
+  const resolveMaster = typeof options.resolveMaster === "function" ? options.resolveMaster : null;
+  const backedMinBuys = options.backedMinBuys ?? BACKED_MIN_BUYS;
+  const backedMinModeShare = options.backedMinModeShare ?? BACKED_MIN_MODE_SHARE;
+
+  const list = (Array.isArray(trades) ? trades : []).filter(isValidRecord);
+
+  const masterCache = new Map();
+  const masterNorm = (name) => {
+    const norm = normalizePartnerName(name);
+    if (!norm) return "";
+    if (!resolveMaster) return norm;
+    let m = masterCache.get(norm);
+    if (m === undefined) {
+      const resolved = resolveMaster(norm);
+      m = typeof resolved === "string" && resolved.trim() ? normalizePartnerName(resolved) : norm;
+      masterCache.set(norm, m);
+    }
+    return m;
+  };
+
+  const paid = list.filter((t) => t.price > 0);
+  const gifts = list.filter((t) => t.price === 0);
+
+  // Bucket gifts by seller-master|buyer-master so a paid leg (buyer A pays
+  // seller B) looks up the gifts A sent to B: seller-of-gift ~ A, buyer ~ B.
+  const giftsByPair = new Map();
+  gifts.forEach((g, idx) => {
+    const key = `${masterNorm(g.seller)}|${masterNorm(g.buyer)}`;
+    let bucket = giftsByPair.get(key);
+    if (!bucket) {
+      bucket = [];
+      giftsByPair.set(key, bucket);
+    }
+    bucket.push(idx);
+  });
+  for (const bucket of giftsByPair.values()) {
+    bucket.sort((a, b) => gifts[a].timestamp - gifts[b].timestamp);
+  }
+
+  const matchedGift = new Uint8Array(gifts.length);
+  const bankPaidRecords = new Set();
+  const transferByPairMap = new Map();
+
+  const paidSorted = paid.slice().sort((a, b) => a.timestamp - b.timestamp);
+  for (const p of paidSorted) {
+    const bucket = giftsByPair.get(`${masterNorm(p.buyer)}|${masterNorm(p.seller)}`);
+    if (!bucket || bucket.length === 0) continue;
+    // Binary search for the insertion point, then expand to the nearest
+    // unmatched gift within ±7 days.
+    let lo = 0;
+    let hi = bucket.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (gifts[bucket[mid]].timestamp < p.timestamp) lo = mid + 1;
+      else hi = mid;
+    }
+    let best = -1;
+    let bestDt = MAX_DT_SEC + 1;
+    for (let j = lo - 1; j >= 0 && p.timestamp - gifts[bucket[j]].timestamp < bestDt; j--) {
+      const gi = bucket[j];
+      if (!matchedGift[gi]) {
+        best = gi;
+        bestDt = p.timestamp - gifts[gi].timestamp;
+        break;
+      }
+    }
+    for (let j = lo; j < bucket.length && gifts[bucket[j]].timestamp - p.timestamp < bestDt; j++) {
+      const gi = bucket[j];
+      if (!matchedGift[gi]) {
+        best = gi;
+        bestDt = gifts[gi].timestamp - p.timestamp;
+        break;
+      }
+    }
+    if (best < 0) continue;
+    matchedGift[best] = 1;
+    bankPaidRecords.add(p);
+    const key = `${p.buyer}\u0000${p.seller}`;
+    let agg = transferByPairMap.get(key);
+    if (!agg) {
+      agg = { from: p.buyer, to: p.seller, pairs: 0, moved: 0 };
+      transferByPairMap.set(key, agg);
+    }
+    agg.pairs++;
+    agg.moved += p.price;
+  }
+
+  const transferByPair = [...transferByPairMap.values()].sort((a, b) => b.moved - a.moved);
+  const transferPairs = transferByPair.reduce((sum, r) => sum + r.pairs, 0);
+  const transferMoved = transferByPair.reduce((sum, r) => sum + r.moved, 0);
+
+  // Rarity junk price from the card's modal category.
+  const categoryCounts = new Map();
+  for (const t of list) {
+    const c = normalizeRarity(t.category);
+    categoryCounts.set(c, (categoryCounts.get(c) || 0) + 1);
+  }
+  let modalCategory = "C";
+  let modalCount = -1;
+  for (const [c, n] of categoryCounts) {
+    if (n > modalCount) {
+      modalCategory = c;
+      modalCount = n;
+    }
+  }
+  const junkPrice = RARITY_JUNK_PRICES[modalCategory] ?? 0;
+
+  const buysByBuyer = new Map();
+  for (const t of paid) {
+    if (bankPaidRecords.has(t) || !t.buyer) continue;
+    let arr = buysByBuyer.get(t.buyer);
+    if (!arr) {
+      arr = [];
+      buysByBuyer.set(t.buyer, arr);
+    }
+    arr.push(t);
+  }
+
+  const backedBuyers = [];
+  const backedBuyRecords = [];
+  for (const [buyer, buyerBuys] of buysByBuyer) {
+    if (buyerBuys.length < backedMinBuys) continue;
+    const prices = summarizePrices(buyerBuys);
+    if (prices.modeShare < backedMinModeShare || !(prices.modePrice > junkPrice)) continue;
+    backedBuyers.push({
+      buyer,
+      buys: buyerBuys.length,
+      modeCount: prices.modeCount,
+      modePrice: prices.modePrice,
+      sellers: new Set(buyerBuys.map((t) => t.seller).filter(Boolean)).size,
+      spend: prices.total,
+    });
+    for (const t of buyerBuys) {
+      if (t.price === prices.modePrice) backedBuyRecords.push(t);
+    }
+  }
+  backedBuyers.sort((a, b) => b.buys - a.buys || b.modeCount - a.modeCount);
+
+  const bankGiftRecords = [];
+  for (let i = 0; i < gifts.length; i++) {
+    if (matchedGift[i]) bankGiftRecords.push(gifts[i]);
+  }
+
+  return {
+    backedBuyers,
+    transferPairs,
+    transferMoved,
+    transferByPair,
+    // Records (by identity) making up the transfer pairs and backing buys,
+    // so detail tables can mark the exact rows where they happen.
+    bankPaidRecords: [...bankPaidRecords],
+    bankGiftRecords,
+    backedBuyRecords,
+  };
+}

@@ -5,6 +5,9 @@
   import CacheRefresh from "./CacheRefresh.svelte";
   import Spinner from "./Spinner.svelte";
   import CardDetailedTables from "./CardDetailedTables.svelte";
+  import CardUsageTables from "./CardUsageTables.svelte";
+  import { analyzeCardUsage } from "./cardGrouping.js";
+  import { findPuppetmaster } from "./sheetFetch.js";
   import GiftFlow from "./GiftFlow.svelte";
   import TradeActivityPlot from "./TradeActivityPlot.svelte";
   import CardLoadingPlaceholder from "./CardLoadingPlaceholder.svelte";
@@ -417,6 +420,23 @@
     $settingsStore && tallyCounts(visibleTrades, "buyer", false, "tallyReceived");
   $: buyTallyTrades =
     $settingsStore && tallyCounts(visibleTrades, "buyer", true, "tallyReceived");
+  // Same puppetmaster resolver the plot uses, so transfer-usage detection on
+  // this page matches the plot's bank-transfer detection.
+  let cachedCardResolveMaster = null;
+  $: resolveCardMaster = (() => {
+    if (!$settingsStore.dataFetched) {
+      cachedCardResolveMaster = null;
+      return null;
+    }
+    if (!cachedCardResolveMaster) {
+      cachedCardResolveMaster = (name) => findPuppetmaster(name)?.master || name;
+    }
+    return cachedCardResolveMaster;
+  })();
+
+  // Backing/transfer usage for the visible range, shared between the usage
+  // tables and the per-trade row markers in the detail tables below.
+  $: cardUsage = analyzeCardUsage(visibleTrades, resolveCardMaster);
   $: giftFlow = $settingsStore && buildGiftFlow(visibleTrades, "gifts");
   $: tradeFlow = $settingsStore && buildGiftFlow(visibleTrades, "trades");
 

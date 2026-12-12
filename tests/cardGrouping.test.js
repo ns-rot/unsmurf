@@ -170,6 +170,71 @@ test("transfer wins over backed when a card is both", () => {
   assert.equal(group.kind, "transfer");
 });
 
+test("analyzeCardUsage: buyer repeatedly buying at a fixed price backs the card", () => {
+  const trades = [0, 1, 2, 3].map((i) =>
+    trade({ buyer: "backer", seller: `s${i}`, price: 25, timestamp: T0 + i * DAY })
+  );
+  // A varied-price buyer does not qualify.
+  trades.push(
+    trade({ buyer: "casual", seller: "s0", price: 9, timestamp: T0 }),
+    trade({ buyer: "casual", seller: "s1", price: 12, timestamp: T0 + DAY }),
+    trade({ buyer: "casual", seller: "s2", price: 40, timestamp: T0 + 2 * DAY }),
+    trade({ buyer: "casual", seller: "s3", price: 7, timestamp: T0 + 3 * DAY })
+  );
+  const usage = analyzeCardUsage(trades);
+  const { backedBuyers } = usage;
+  assert.equal(backedBuyers.length, 1);
+  assert.equal(backedBuyers[0].buyer, "backer");
+  assert.equal(backedBuyers[0].buys, 4);
+  assert.equal(backedBuyers[0].modePrice, 25);
+  assert.equal(backedBuyers[0].sellers, 4);
+  // Exact records at the fixed price are returned for detail-row marking.
+  assert.equal(usage.backedBuyRecords.length, 4);
+  assert.ok(usage.backedBuyRecords.every((r) => r.buyer === "backer" && r.price === 25));
+  assert.equal(usage.bankPaidRecords.length, 0);
+});
+
+test("analyzeCardUsage: transfer pairs are paid + opposite gift within 7 days, aggregated by direction", () => {
+  const trades = [];
+  for (let i = 0; i < 2; i++) {
+    const pair = bankBuyPair({ card_id: 301, card_name: "Vehicle", season: 4, category: "U" }, "puppet1", 500, T0 + i * 30 * DAY);
+    trades.push(pair.buy, pair.giftSell);
+  }
+  // Same pair shape but 8 days apart: outside the window, not a transfer.
+  trades.push(
+    trade({ buyer: "alpha", seller: "puppet1", price: 500, timestamp: T0 + 90 * DAY }),
+    trade({ buyer: "puppet1", seller: "alpha", price: 0, timestamp: T0 + 98 * DAY })
+  );
+  const usage = analyzeCardUsage(trades);
+  assert.equal(usage.transferPairs, 2);
+  assert.equal(usage.transferMoved, 1000);
+  assert.equal(usage.transferByPair.length, 1);
+  assert.equal(usage.transferByPair[0].from, "alpha");
+  assert.equal(usage.transferByPair[0].to, "puppet1");
+  // The alpha/puppet bank buys are at a fixed price but are bank legs, so
+  // alpha is not reported as backing the card.
+  assert.equal(usage.backedBuyers.length, 0);
+  // Both legs of each detected pair are returned for detail-row marking.
+  assert.equal(usage.bankPaidRecords.length, 2);
+  assert.equal(usage.bankGiftRecords.length, 2);
+  assert.ok(usage.bankGiftRecords.every((r) => r.price === 0));
+});
+
+test("analyzeCardUsage: transfer matching follows puppetmaster groups", () => {
+  const card = { card_id: 301, card_name: "Vehicle", season: 4, category: "U" };
+  const trades = [
+    trade({ ...card, buyer: "puppet_a", seller: "puppet_b", price: 300, timestamp: T0 }),
+    // Gift from a different puppet of the same master, back the other way.
+    trade({ ...card, buyer: "puppet_b2", seller: "puppet_a2", price: 0, timestamp: T0 + 3600 }),
+  ];
+  const masterOf = { puppet_a: "master", puppet_a2: "master", puppet_b: "bank", puppet_b2: "bank" };
+  const usage = analyzeCardUsage(trades, (name) => masterOf[name] || name);
+  assert.equal(usage.transferPairs, 1);
+  assert.equal(usage.transferMoved, 300);
+  // Without the resolver the names differ, so no pair is detected.
+  assert.equal(analyzeCardUsage(trades).transferPairs, 0);
+});
+
 test("empty and invalid input yields no groups", () => {
   assert.deepEqual(groupTradesByCard([], []).groups, []);
   assert.deepEqual(groupTradesByCard([trade({ price: -1 })], [null]).groups, []);
