@@ -156,6 +156,13 @@ export function formatPrice(price) {
   return `<span class="whitespace-nowrap">${integer}<span class="text-sm font-medium underline relative top-[-0.4em]">${decimal}</span></span>`;
 }
 
+// Plain-text price (no superscript-fraction HTML): for small badges and
+// table cells where formatPrice's markup would overflow.
+export function formatPricePlain(price) {
+  if (typeof price !== 'number' || !Number.isFinite(price)) return 'N/A';
+  return String(Number(price.toFixed(2)));
+}
+
 // Format large numbers into human-readable forms
 export function formatLargeNumber(value) {
   if (value > 10000) {

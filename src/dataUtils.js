@@ -734,6 +734,52 @@ function buildNationCell(rawName, context, settingsSnapshot = null) {
   };
 }
 
+// Public wrapper so other tables (e.g. card usage) render nation cells with
+// the same CTE/puppetmaster formatting as the card pair tables.
+export function makeNationCell(rawName, context, settingsSnapshot = null) {
+  return buildNationCell(rawName, context, settingsSnapshot);
+}
+
+/**
+ * Card-name cell with the rarity background used by the detailed tables
+ * (`bg-rarity-*` / dark variant, season pill in midnight mode), linking to
+ * Card Lookup. `extraHtml` is appended inside the cell (e.g. a price suffix).
+ */
+export function makeCardCell(card, extraHtml = "", extraCopy = "") {
+  const settings = useSettings();
+  const cardId = card.cardId ?? card.card_id;
+  const cardName = card.cardName ?? card.card_name;
+  const season = card.season;
+  const seasonText = `S${season}`;
+  const cardNameDisplay = formatNationName(cardName || cardId);
+  const nameParam = cardName ? `&name=${encodeURIComponent(canonicalizeName(cardName))}` : "";
+  const cardUrl = `?v=c&card=${cardId}&s=${season}${nameParam}`;
+  const rarityCategory = card.category || "C";
+  const normalizedRarity =
+    settings.redEpics && rarityCategory.toUpperCase() === "E"
+      ? "E1"
+      : settings.rainbowLegs && rarityCategory.toUpperCase() === "L"
+        ? "L1"
+        : rarityCategory.toUpperCase();
+
+  let rarityClass = "";
+  let displayContent = "";
+  const isDark = settings.theme === "dark" || (settings.theme === "system" && typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  if (settings.midnightMode && isDark) {
+    const pillClass = `inline-block px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-rarityMidnight-${normalizedRarity} text-black mr-1 align-middle relative -top-[1px]`;
+    displayContent = `<span class="${pillClass}">${seasonText}</span>${cardNameDisplay}`;
+  } else {
+    displayContent = `${seasonText} ${cardNameDisplay}`;
+    rarityClass = `bg-rarity-${normalizedRarity} dark:bg-rarityDark-${normalizedRarity}`;
+  }
+
+  return {
+    value: `<a href="${cardUrl}" data-card="true">${displayContent}</a>${extraHtml}`,
+    class: rarityClass,
+    copy: `${seasonText} ${cardName || cardId}${extraCopy}`,
+  };
+}
+
 export function makeCardPairColumns(includePrice, includeAvg = false, compact = false) {
   const columns = [
     { label: "Buyer", alignment: "left", styles: ["min-w-[6ch]", "max-w-[12ch]"], weight: 30 },

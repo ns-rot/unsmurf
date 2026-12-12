@@ -10,6 +10,8 @@
   import TradeActivityPlot from "./TradeActivityPlot.svelte";
   import TallyTables from "./TallyTables.svelte";
   import DetailedTables from "./DetailedTables.svelte";
+  import CardGroupTables from "./CardGroupTables.svelte";
+  import { groupTradesByCard } from "./cardGrouping.js";
   import {
     RANGE_STEPS,
     getTradesTimestampExtent,
@@ -64,6 +66,7 @@ import {
   let tradeLoadRequest = 0;
   let randomLoading = false;
   let resultsSearchQuery = "";
+  let groupView = "nation"; // 'nation' | 'card'
   let buys = [];
   let sells = [];
   let rangePreset = "all";
@@ -213,6 +216,26 @@ import {
   }
 
   // Reactive tallies that update when buys/sells, zoom window, OR settings change
+  // Same puppetmaster resolver the plot uses for bank-transfer matching, so
+  // the by-card view's transfer classification agrees with the plot's strip.
+  let cachedCardResolveMaster = null;
+  $: resolveCardMaster = (() => {
+    if (!$settingsStore.dataFetched) {
+      cachedCardResolveMaster = null;
+      return null;
+    }
+    if (!cachedCardResolveMaster) {
+      cachedCardResolveMaster = (name) => findPuppetmaster(name)?.master || name;
+    }
+    return cachedCardResolveMaster;
+  })();
+
+  function handleGroupViewChange(view) {
+    groupView = view;
+    setQueryParam("group", view === "card" ? "card" : null);
+  }
+
+
   $: buyTallyTrades =
     $settingsStore && tallyCounts(visibleBuys, "seller", true, "tallyReceived");
   $: buyTallyGifts =
@@ -487,6 +510,9 @@ import {
     });
 
     const fromURL = getQueryParam("q");
+    if (getQueryParam("group") === "card" || getQueryParam("g") === "card") {
+      groupView = "card";
+    }
     const viewFromURL = getQueryParam("v");
     const masterFromURL = getQueryParam("m");
     const cardFromURL = getQueryParam("card");
@@ -792,7 +818,19 @@ import {
           onShowAll={handleShowAll}
         />
 
-        <div class="mt-4 mb-3 flex flex-col gap-1.5 sm:flex-row sm:items-center">
+        <div class="mt-4 mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div class="toggle-track flex items-center gap-1 p-1 bg-gray-200 dark:bg-gray-800 rounded-full h-[42px] w-fit max-w-full max-sm:w-full shrink-0" role="group" aria-label="Group results by">
+            {#each [{ id: "nation", label: "By nation" }, { id: "card", label: "By card" }] as opt}
+              <button
+                type="button"
+                aria-pressed={groupView === opt.id}
+                on:click={() => handleGroupViewChange(opt.id)}
+                class={`px-5 py-1.5 h-full max-sm:flex-1 rounded-full text-[11px] font-bold uppercase transition-all focus:outline-none ${groupView === opt.id ? "bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow" : "text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"}`}
+              >
+                {opt.label}
+              </button>
+            {/each}
+          </div>
           <input
             type="search"
             bind:value={resultsSearchQuery}
@@ -802,6 +840,33 @@ import {
           />
         </div>
 
+        {#if groupView === "card"}
+          <CardGroupTables
+            loading={loadingResults}
+            buys={visibleBuys}
+            sells={visibleSells}
+            allBuys={buys}
+            allSells={sells}
+            resolveMaster={resolveCardMaster}
+            {filterLabel}
+            {filterTitle}
+            onShowAll={handleShowAll}
+            globalSearch={resultsSearchQuery}
+          />
+
+          <DetailedTables
+            loading={loadingResults}
+            buys={visibleBuys}
+            sells={visibleSells}
+            {makeTradeColumns}
+            {makeGiftColumns}
+            {filterLabel}
+            {filterTitle}
+            {allTimeCounts}
+            onShowAll={handleShowAll}
+            globalSearch={resultsSearchQuery}
+          />
+        {:else}
         <TallyTables
           loading={loadingResults}
           {sellTallyGifts}
@@ -829,6 +894,7 @@ import {
           onShowAll={handleShowAll}
           globalSearch={resultsSearchQuery}
         />
+        {/if}
       {:else if !loadingResults}
         <p class="text-gray-500 dark:text-gray-400 mt-6 text-sm">
           No trades found for {uncanonicalizeName(loadedNationId || canonicalizedName)}.
@@ -838,6 +904,20 @@ import {
       <!-- First-ever lookup: skeletons at realistic heights instead of a
            blank gap that later explodes into full-height results. -->
       <TradeActivityPlot loading buys={[]} sells={[]} timeWindow={null} />
+      {#if groupView === "card"}
+        <CardGroupTables loading buys={[]} sells={[]} resolveMaster={resolveCardMaster} globalSearch="" />
+        <DetailedTables
+          loading={true}
+          buys={[]}
+          sells={[]}
+          {makeTradeColumns}
+          {makeGiftColumns}
+          filterLabel=""
+          filterTitle=""
+          allTimeCounts={null}
+          globalSearch=""
+        />
+      {:else}
       <TallyTables
         loading={true}
         sellTallyGifts={[]}
@@ -862,6 +942,7 @@ import {
         allTimeCounts={null}
         globalSearch=""
       />
+      {/if}
     {/if}
   {:else if currentView === 'masters'}
     <Puppetmasters onSelectMaster={handleSelectMaster} />
