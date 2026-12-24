@@ -87,20 +87,37 @@ test("getRarityPalette honors redEpics, rainbowLegs, dark, and midnight modes", 
 });
 
 test("getSeasonReleaseMarkers returns subsequent season releases plus the Season 1 regular-cards mark", () => {
-  const localTs = (y, m, d) => Math.floor(new Date(y, m, d).getTime() / 1000);
+  const utcTs = (y, m, d) => Math.floor(Date.UTC(y, m, d) / 1000);
   const labelsAndDates = (markers) =>
     markers.map((m) => {
       const date = new Date(m.ts * 1000);
-      return [m.label, date.getFullYear(), date.getMonth(), date.getDate(), date.getHours()];
+      return [
+        m.label,
+        date.getUTCFullYear(),
+        date.getUTCMonth(),
+        date.getUTCDate(),
+        date.getUTCHours(),
+      ];
     });
 
   // A Season 2 card gets its own season start (28 Nov 2019) plus Season 3
-  // (12 Nov 2022) and Season 4 (31 Dec 2024).
-  assert.deepEqual(labelsAndDates(getSeasonReleaseMarkers(2)), [
+  // (12 Nov 2022), Season 4 (31 Dec 2024), and Season 5 (12 Dec 2026), all UTC.
+  const s2 = getSeasonReleaseMarkers(2);
+  assert.deepEqual(labelsAndDates(s2), [
     ["Season 2", 2019, 10, 28, 0],
     ["Season 3", 2022, 10, 12, 0],
     ["Season 4", 2024, 11, 31, 0],
+    ["Season 5", 2026, 11, 12, 0],
   ]);
+  assert.deepEqual(
+    s2.map((m) => m.ts),
+    [
+      utcTs(2019, 10, 28),
+      utcTs(2022, 10, 12),
+      utcTs(2024, 11, 31),
+      utcTs(2026, 11, 12),
+    ]
+  );
   assert.deepEqual(getSeasonReleaseMarkers("2"), getSeasonReleaseMarkers(2));
 
   // Season 1 gets its own start (1 Apr 2018), the 21 Dec 2018 regular-cards
@@ -112,12 +129,24 @@ test("getSeasonReleaseMarkers returns subsequent season releases plus the Season
     ["Season 2", 2019, 10, 28, 0],
     ["Season 3", 2022, 10, 12, 0],
     ["Season 4", 2024, 11, 31, 0],
+    ["Season 5", 2026, 11, 12, 0],
   ]);
-  assert.equal(s1[1].ts, localTs(2018, 11, 21));
+  assert.deepEqual(
+    s1.map((m) => m.ts),
+    [
+      utcTs(2018, 3, 1),
+      utcTs(2018, 11, 21),
+      utcTs(2019, 10, 28),
+      utcTs(2022, 10, 12),
+      utcTs(2024, 11, 31),
+      utcTs(2026, 11, 12),
+    ]
+  );
 
-  assert.deepEqual(getSeasonReleaseMarkers(3).map((m) => m.label), ["Season 3", "Season 4"]);
-  assert.deepEqual(getSeasonReleaseMarkers(4).map((m) => m.label), ["Season 4"]);
-  assert.deepEqual(getSeasonReleaseMarkers(5), []);
+  assert.deepEqual(getSeasonReleaseMarkers(3).map((m) => m.label), ["Season 3", "Season 4", "Season 5"]);
+  assert.deepEqual(getSeasonReleaseMarkers(4).map((m) => m.label), ["Season 4", "Season 5"]);
+  assert.deepEqual(getSeasonReleaseMarkers(5).map((m) => m.label), ["Season 5"]);
+  assert.deepEqual(getSeasonReleaseMarkers(6), []);
   assert.deepEqual(getSeasonReleaseMarkers(""), []);
   assert.deepEqual(getSeasonReleaseMarkers(null), []);
   assert.deepEqual(getSeasonReleaseMarkers("abc"), []);
@@ -125,22 +154,24 @@ test("getSeasonReleaseMarkers returns subsequent season releases plus the Season
 });
 
 test("getSeasonReleaseTs and getAllRangeWindow span from season release to present", () => {
-  const localTs = (y, m, d) => Math.floor(new Date(y, m, d).getTime() / 1000);
-  assert.equal(getSeasonReleaseTs(1), localTs(2018, 3, 1));
-  assert.equal(getSeasonReleaseTs(2), localTs(2019, 10, 28));
-  assert.equal(getSeasonReleaseTs("3"), localTs(2022, 10, 12));
-  assert.equal(getSeasonReleaseTs(4), localTs(2024, 11, 31));
-  assert.equal(getSeasonReleaseTs(5), null);
+  const utcTs = (y, m, d) => Math.floor(Date.UTC(y, m, d) / 1000);
+  assert.equal(getSeasonReleaseTs(1), utcTs(2018, 3, 1));
+  assert.equal(getSeasonReleaseTs(2), utcTs(2019, 10, 28));
+  assert.equal(getSeasonReleaseTs("3"), utcTs(2022, 10, 12));
+  assert.equal(getSeasonReleaseTs(4), utcTs(2024, 11, 31));
+  assert.equal(getSeasonReleaseTs(5), utcTs(2026, 11, 12));
+  assert.equal(getSeasonReleaseTs("5"), utcTs(2026, 11, 12));
+  assert.equal(getSeasonReleaseTs(6), null);
   assert.equal(getSeasonReleaseTs(""), null);
   assert.equal(getSeasonReleaseTs(null), null);
 
-  const now = localTs(2026, 5, 15);
-  assert.deepEqual(getAllRangeWindow(2, now), [localTs(2019, 10, 28), now]);
-  assert.deepEqual(getAllRangeWindow("1", now), [localTs(2018, 3, 1), now]);
+  const now = utcTs(2026, 5, 15);
+  assert.deepEqual(getAllRangeWindow(2, now), [utcTs(2019, 10, 28), now]);
+  assert.deepEqual(getAllRangeWindow("1", now), [utcTs(2018, 3, 1), now]);
   // Unknown season, or a present at/before the release, falls back to null.
   assert.equal(getAllRangeWindow(9, now), null);
   assert.equal(getAllRangeWindow("", now), null);
-  assert.equal(getAllRangeWindow(2, localTs(2019, 10, 28)), null);
+  assert.equal(getAllRangeWindow(2, utcTs(2019, 10, 28)), null);
   assert.equal(getAllRangeWindow(2, NaN), null);
 });
 

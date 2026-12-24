@@ -42,10 +42,10 @@ export const RANGE_STEPS = [
   { id: "all", label: "All", days: null },
 ];
 
-// Season release dates as local-midnight Unix seconds, matching the plot's
-// local-time calendar buckets and axis ticks.
+// Season release dates as UTC-midnight Unix seconds, independent of the
+// viewer's local timezone.
 function seasonReleaseTs(year, monthIndex, day) {
-  return Math.floor(new Date(year, monthIndex, day).getTime() / 1000);
+  return Math.floor(Date.UTC(year, monthIndex, day) / 1000);
 }
 
 export const SEASON_RELEASES = [
@@ -53,6 +53,7 @@ export const SEASON_RELEASES = [
   { season: 2, ts: seasonReleaseTs(2019, 10, 28), label: "Season 2" },
   { season: 3, ts: seasonReleaseTs(2022, 10, 12), label: "Season 3" },
   { season: 4, ts: seasonReleaseTs(2024, 11, 31), label: "Season 4" },
+  { season: 5, ts: seasonReleaseTs(2026, 11, 12), label: "Season 5" },
 ];
 
 // Season 1 exception: cards became a regular feature on 21 Dec 2018.
