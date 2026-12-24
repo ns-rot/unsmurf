@@ -53,6 +53,7 @@ export const SEASON_RELEASES = [
   { season: 2, ts: seasonReleaseTs(2019, 10, 28), label: "Season 2" },
   { season: 3, ts: seasonReleaseTs(2022, 10, 12), label: "Season 3" },
   { season: 4, ts: seasonReleaseTs(2024, 11, 31), label: "Season 4" },
+  { season: 5, ts: Math.floor(Date.UTC(2026, 11, 12, 0, 0, 0) / 1000), label: "Season 5" },
 ];
 
 // Season 1 exception: cards became a regular feature on 21 Dec 2018.
