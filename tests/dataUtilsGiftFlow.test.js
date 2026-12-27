@@ -20,6 +20,7 @@ const {
   makeGiftRows,
   makeCardPaidRow,
   makeCardGiftPairRow,
+  makeCardCell,
   makeCardPaidRows,
   makeCardGiftPairRows,
   tradeSearchText,
@@ -77,6 +78,38 @@ test("single-row builders match plural builders exactly", () => {
   assert.deepEqual(makeCardPaidRows([paid], "detailedReceived", null, true), [
     makeCardPaidRow(paid, "detailedReceived", null, true),
   ]);
+});
+
+test("card cells prefix the name with a season chip carrying the numeral (known seasons only)", () => {
+  const base = {
+    buyer: "buyer_nation",
+    seller: "seller_nation",
+    card_id: 12345,
+    season: 4,
+    category: "L",
+    price: 250,
+    timestamp: 1700000000,
+    card_name: "testlandia",
+  };
+  const row = makeTradeRow(base, "seller", "detailedReceived");
+  const cardCellValue = row[1].value;
+  assert.ok(cardCellValue.includes('class="season-chip bg-season-4"'), cardCellValue);
+  assert.ok(cardCellValue.includes('aria-label="Season 4"'), cardCellValue);
+  assert.ok(cardCellValue.includes('<span aria-hidden="true">4</span>'), cardCellValue);
+  assert.ok(cardCellValue.includes("Testlandia"), cardCellValue);
+  // Chip replaces the visible "S4" text; copy text stays plain "S4 ...".
+  assert.ok(!cardCellValue.includes(">S4"), cardCellValue);
+  assert.equal(row[1].copy, "S4 testlandia");
+
+  const cell = makeCardCell({ cardId: 12345, cardName: "testlandia", season: 5, category: "UR" });
+  assert.ok(cell.value.includes('class="season-chip bg-season-5"'), cell.value);
+  assert.ok(cell.value.includes('aria-label="Season 5"'), cell.value);
+  assert.equal(cell.copy, "S5 testlandia");
+
+  // Seasons outside the palette fall back to plain "S<n>" text, not a wrong colour.
+  const future = makeTradeRow({ ...base, season: 6 }, "seller", "detailedReceived");
+  assert.ok(!future[1].value.includes("season-chip"), future[1].value);
+  assert.ok(future[1].value.includes(">S6") && future[1].value.includes("Testlandia"), future[1].value);
 });
 
 test("search text helpers include partner, card, price and date without HTML", () => {

@@ -155,6 +155,16 @@
         if (metadata) {
           seasonChoicesCardId = id;
           seasonChoices = metadata.seasons;
+          if (seasonValue && !seasonChoices.some((o) => String(o.season) === String(seasonValue))) {
+            // Season absent from Nagi's catalog (not yet ingested, e.g.
+            // Season 5 pre-dump): offer it anyway — the cardid is
+            // season-stable and Maki carries its trades. Marked synthetic
+            // so the card-face embed stays suppressed for it (below).
+            seasonChoices = [
+              ...seasonChoices,
+              { season: String(seasonValue), cardId: String(id), thumbUrl: "", rarity: "", synthetic: true },
+            ].sort((a, b) => Number(a.season) - Number(b.season));
+          }
           if (!activeName && metadata.name) activeName = canonicalizeName(metadata.name);
         }
       }
@@ -316,10 +326,17 @@
   $: isDarkTheme =
     $settingsStore.theme === "dark" ||
     ($settingsStore.theme === "system" && systemDark);
-  // Nagi serves the newest season when /season/<n> is omitted.
-  $: cardEmbedUrl = cardNationName
-    ? `https://nagi.rotenaple.com/embed/card/${cardNationName}${activeSeason ? `/season/${activeSeason}` : ""}?theme=${isDarkTheme ? "dark" : "light"}`
-    : "";
+  // Nagi has no face for seasons it has not catalogued: it 404s for
+  // nations it doesn't know and silently serves the newest catalogued
+  // season otherwise, so only embed seasons present (non-synthetically)
+  // in its catalog. The face appears once seasonChoices load.
+  $: activeSeasonKnownToNagi = seasonChoices.some(
+    (o) => String(o.season) === String(activeSeason) && !o.synthetic
+  );
+  $: cardEmbedUrl =
+    cardNationName && activeSeason && activeSeasonKnownToNagi
+      ? `https://nagi.rotenaple.com/embed/card/${cardNationName}/season/${activeSeason}?theme=${isDarkTheme ? "dark" : "light"}`
+      : "";
   // Remount the iframe whenever the identity changes so the previous card face
   // cannot linger while the new embed loads.
   $: cardEmbedKey = `${cardNationName}|${activeSeason}|${isDarkTheme ? "dark" : "light"}`;
@@ -538,7 +555,7 @@
         inputmode="numeric"
         bind:value={inputSeason}
         on:keydown={handleEnter}
-        placeholder="4"
+        placeholder="5"
         aria-label="Season"
         class="w-9 shrink-0 bg-transparent py-2 text-gray-900 dark:text-gray-100 placeholder-gray-400 text-left focus:outline-none"
       />
@@ -694,6 +711,19 @@
             ></a>
           </div>
         {/key}
+      {:else if activeCardId && activeSeason}
+        <a
+          href={`https://www.nationstates.net/page=deck/card=${activeCardId}/season=${activeSeason}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Card face not available yet — view on NationStates"
+          aria-label="View card on NationStates"
+          class="aspect-[280/400] w-full rounded-lg border border-dashed border-gray-300 dark:border-gray-700 bg-gray-100 dark:bg-gray-800/60 flex items-center justify-center text-center px-3 transition-colors hover:border-gray-400 dark:hover:border-gray-500"
+        >
+          <span class="text-xs font-medium uppercase tracking-wide text-gray-400 dark:text-gray-500">
+            Card face coming soon<br />View on NationStates
+          </span>
+        </a>
       {:else}
         <div
           class="aspect-[280/400] w-full rounded-lg border border-dashed border-gray-300 dark:border-gray-700 bg-gray-100 dark:bg-gray-800/60 flex items-center justify-center text-center px-3"
@@ -726,7 +756,7 @@
                   on:error={(e) => (e.currentTarget.style.display = "none")}
                 />
               {/if}
-              <span class="absolute inset-x-0 bottom-0 bg-black/70 py-0.5 text-center text-[10px] font-bold text-white">S{option.season}</span>
+              <span class="absolute inset-x-0 bottom-0 bg-black/70 py-0.5 text-center text-[10px] font-bold text-white border-t-[3px] border-season-{option.season}">S{option.season}</span>
             </button>
           {/each}
         </div>

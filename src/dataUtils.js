@@ -12,7 +12,14 @@ import { useSettings } from "./settingsStore.js";
 import { createVersionedStorage } from "./storageUtils.js";
 import { fetchMakiWithFailover } from "./makiEndpoint.js";
 import { nationTradesBucket, cardTradesBucket, sincetimeForWatermark } from "./tradeCache.js";
-import { findRollingAverageAt, pickRandomSeason, roundAvg, getSeasonReleaseTs } from "./tradePlotUtils.js";
+import {
+  findRollingAverageAt,
+  pickRandomSeason,
+  RANDOM_SEASON_WEIGHTS,
+  LATEST_SEASON,
+  roundAvg,
+  getSeasonReleaseTs,
+} from "./tradePlotUtils.js";
 import {
   findPuppetmaster,
   isNationCurrent,
@@ -279,10 +286,40 @@ function memoNagi(key, loader) {
   return promise;
 }
 
+// Pick the concrete { cardid, season } for a card from a Nagi season list.
+//
+// A card keeps the same cardid in every season (verified on NS deck pages
+// and in Maki/Nagi payloads), so when the requested season is absent from
+// Nagi's catalog — a season Nagi has not ingested yet (its seasonal dump
+// lags the release), or one the nation skipped — the known cardid still
+// resolves the requested season and Maki, which ingests trades
+// independently, arbitrates existence (no such card → empty result). The
+// requested season is never silently replaced with a different season's
+// trades. A blank request resolves to the newest released season.
+function resolveSeasonEntry(entries, requested) {
+  const sorted = [...entries].sort((a, b) => Number(b.season) - Number(a.season));
+  const newest = sorted[0];
+  const s = Number(String(requested ?? "").trim());
+  if (Number.isInteger(s) && s >= 1) {
+    const match = sorted.find((entry) => Number(entry.season) === s);
+    return { cardid: (match || newest).cardid, season: s };
+  }
+  const latest = Math.max(Number(newest.season) || 0, LATEST_SEASON);
+  const match = sorted.find((entry) => Number(entry.season) === latest);
+  return { cardid: (match || newest).cardid, season: latest };
+}
+
+function seasonEntriesOf(data) {
+  return (Array.isArray(data?.seasons) ? data.seasons : data?.card ? [data.card] : []).filter(
+    (entry) => entry?.season != null && entry?.cardid != null
+  );
+}
+
 // Resolve a card (nation name + optional season) to its numeric card id and the
-// concrete season via the Nagi card API (CORS-friendly JSON). If the requested
-// season is unavailable, fall back to the newest season in which it has a card.
-// Returns { id, season } or null when the nation has no card (404).
+// concrete season via the Nagi card API (CORS-friendly JSON). Only the base
+// payload is fetched: it lists every catalogued season, and resolveSeasonEntry
+// handles requested seasons Nagi has not ingested yet.
+// Returns { id, season } or null when the nation has no catalogued card (404).
 // Network/parse failures throw so callers can show an error state instead
 // of conflating them with "no such card".
 export async function resolveCardId(name, season) {
@@ -290,27 +327,15 @@ export async function resolveCardId(name, season) {
   const canonical = canonicalizeName(name);
   const s = String(season ?? "").trim();
   return memoNagi(`name:${canonical}|${s}`, async () => {
-    const baseUrl = `https://nagi.rotenaple.com/api/card/${encodeURIComponent(canonical)}`;
-    const cardFrom = async (url) => {
-      const response = await fetch(url);
-      if (!response.ok) {
-        if (response.status === 404) return null;
-        throw new Error(`Card lookup failed (${response.status})`);
-      }
-      const data = await response.json();
-      return data?.card || (Array.isArray(data?.seasons) ? data.seasons[0] : null);
-    };
-    // If Nagi has no card for the requested season, its name lookup returns
-    // the newest season that is available for that nation.
-    const card = (s
-      ? await cardFrom(`${baseUrl}/season/${encodeURIComponent(s)}`)
-      : null) || await cardFrom(baseUrl);
-    const cardid = card?.cardid;
-    if (cardid == null) return null;
-    return {
-      id: String(cardid),
-      season: card?.season != null ? String(card.season) : (s || ""),
-    };
+    const response = await fetch(`https://nagi.rotenaple.com/api/card/${encodeURIComponent(canonical)}`);
+    if (!response.ok) {
+      if (response.status === 404) return null;
+      throw new Error(`Card lookup failed (${response.status})`);
+    }
+    const entries = seasonEntriesOf(await response.json());
+    if (!entries.length) return null;
+    const { cardid, season: resolvedSeason } = resolveSeasonEntry(entries, s);
+    return { id: String(cardid), season: String(resolvedSeason) };
   });
 }
 
@@ -328,18 +353,19 @@ function fetchCardIdMetadata(id) {
   });
 }
 
-// Resolve an ID-only card URL to an available season. Nagi's card-ID endpoint
-// returns seasons newest-first; prefer the requested season if it exists.
+// Resolve an ID-only card URL to a concrete season. Nagi's card-ID endpoint
+// returns every catalogued season; resolveSeasonEntry prefers the requested
+// season and honors it (via the season-stable cardid) even when Nagi has
+// not ingested it yet, instead of substituting the newest catalogued season.
 export async function resolveCardSeason(cardId, season) {
   const id = String(cardId ?? "").trim();
   if (!id) return null;
   const data = await fetchCardIdMetadata(id);
   if (!data) return null;
-  const seasons = Array.isArray(data?.seasons) ? data.seasons : (data?.card ? [data.card] : []);
-  const requestedSeason = String(season ?? "").trim();
-  const card = seasons.find((entry) => String(entry?.season ?? "") === requestedSeason) || seasons[0];
-  if (card?.cardid == null || card?.season == null) return null;
-  return { id: String(card.cardid), season: String(card.season) };
+  const entries = seasonEntriesOf(data);
+  if (!entries.length) return null;
+  const { cardid, season: resolvedSeason } = resolveSeasonEntry(entries, season);
+  return { id: String(cardid), season: String(resolvedSeason) };
 }
 
 // Fetch Nagi's season list for a card. The API exposes all seasons and each
@@ -379,11 +405,14 @@ export async function fetchCardSeasons(cardId) {
 
 // Nagi's random embed exposes the chosen card and its season thumbnails in a
 // card-data JSON script. This endpoint requires Nagi to allow CORS for fetch.
-// The draw is weighted towards Season 4 (see RANDOM_SEASON_WEIGHTS): roll a
-// season first, then ask the endpoint for a random card from that season.
-export async function fetchRandomCardData() {
+// The draw is weighted towards the current season (see
+// RANDOM_SEASON_WEIGHTS): roll a season first, then ask the endpoint for a
+// random card from that season. Nagi's catalog lags a season release until
+// its seasonal dump lands (the picked season then 404s), so on failure the
+// draw falls back through the remaining seasons instead of failing — once
+// the season is ingested the primary draw succeeds with no client change.
+async function fetchRandomCardForSeason(season) {
   try {
-    const season = pickRandomSeason();
     const response = await fetch(`https://nagi.rotenaple.com/embed/random?season=${season}&data=1`);
     if (!response.ok) return null;
     const html = await response.text();
@@ -407,10 +436,27 @@ export async function fetchRandomCardData() {
         }))
         .sort((a, b) => Number(a.season) - Number(b.season)),
     };
-  } catch (err) {
-    console.error("Error fetching random card:", err);
+  } catch {
     return null;
   }
+}
+
+export async function fetchRandomCardData() {
+  const order = [];
+  for (const s of [
+    pickRandomSeason(),
+    ...RANDOM_SEASON_WEIGHTS.map((w) => w.season),
+    LATEST_SEASON,
+    LATEST_SEASON - 1,
+  ]) {
+    if (Number.isInteger(s) && s >= 1 && !order.includes(s)) order.push(s);
+  }
+  for (const season of order) {
+    const result = await fetchRandomCardForSeason(season);
+    if (result) return result;
+  }
+  console.error("Error fetching random card: no season yielded a card");
+  return null;
 }
 
 // Build columns and rows
@@ -469,6 +515,19 @@ export function makeGiftColumns(role) {
   ];
 }
 
+// Season chip (see .season-chip in input.css): the numeral inside the
+// season-coloured square replaces the separate "S<n>" text so the prefix
+// stays ~20px wide in dense card columns (a swatch + label pair cost
+// ~39px). The digit keeps the encoding non-colour-only; role="img" +
+// aria-label give assistive tech "Season <n>". Colours are the tailwind
+// `season` palette (mirrors Nagi's --season-*); seasons outside it fall
+// back to the plain "S<n>" text rather than a wrong colour.
+function seasonChipHtml(season) {
+  const s = Number(season);
+  if (!Number.isInteger(s) || s < 1 || s > 5) return "";
+  return `<span role="img" aria-label="Season ${s}" title="Season ${s}" class="season-chip bg-season-${s}"><span aria-hidden="true">${s}</span></span>`;
+}
+
 /**
  * Builds data rows for trades or gifts.
  * @param {Array} records - The array of records (trades or gifts).
@@ -511,12 +570,25 @@ function buildTradeRow(r, role, includePrice, context, includeCard = true, snaps
 
     const isDark = snapshot?.isDark ?? (settings.theme === 'dark' || (settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches));
     if (settings.midnightMode && isDark) {
-      // In midnight mode, use a pill for the season number instead of a swatch
-      const pillClass = `inline-block px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-rarityMidnight-${normalizedRarity} text-black mr-1 align-middle relative -top-[1px]`;
-      displayCardLinkContent = `<span class="${pillClass}">${seasonText}</span>${cardNameDisplay}`;
+      // Midnight mode: rarity is a round dot (cell wash is forced off by
+      // the midnight table overrides); the season chip carries the numeral.
+      // Square always means season, round always means rarity. The dot is
+      // 12px against the chip's ~15-18px so rarity stays readable at a
+      // glance rather than being overwhelmed by the numeral badge.
+      // Seasons outside the chip palette keep the legacy rarity pill + S<n> text.
+      const chip = seasonChipHtml(r.season);
+      if (chip) {
+        const dotClass = `inline-block w-3 h-3 rounded-full bg-rarityMidnight-${normalizedRarity} mr-1.5 align-middle`;
+        displayCardLinkContent = `${chip}<span aria-hidden="true" class="${dotClass}"></span>${cardNameDisplay}`;
+      } else {
+        const pillClass = `inline-block px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-rarityMidnight-${normalizedRarity} text-black mr-1 align-middle relative -top-[1px]`;
+        displayCardLinkContent = `<span class="${pillClass}">${seasonText}</span>${cardNameDisplay}`;
+      }
     } else {
-      // Standard mode: full background color on the cell
-      displayCardLinkContent = `${seasonText} ${cardNameDisplay}`;
+      // Standard mode: full rarity background color on the cell; the
+      // season chip (numeral inside) replaces the "S<n>" text.
+      const chip = seasonChipHtml(r.season);
+      displayCardLinkContent = chip ? `${chip}${cardNameDisplay}` : `${seasonText} ${cardNameDisplay}`;
       rarityClass = `bg-rarity-${normalizedRarity} dark:bg-rarityDark-${normalizedRarity}`;
     }
 
@@ -763,8 +835,9 @@ export function makeNationCell(rawName, context, settingsSnapshot = null) {
 
 /**
  * Card-name cell with the rarity background used by the detailed tables
- * (`bg-rarity-*` / dark variant, season pill in midnight mode), linking to
- * Card Lookup. `extraHtml` is appended inside the cell (e.g. a price suffix).
+ * (`bg-rarity-*` / dark variant, season chip + rarity dot in midnight
+ * mode), linking to Card Lookup. `extraHtml` is appended inside the cell
+ * (e.g. a price suffix).
  */
 export function makeCardCell(card, extraHtml = "", extraCopy = "") {
   const settings = useSettings();
@@ -787,10 +860,17 @@ export function makeCardCell(card, extraHtml = "", extraCopy = "") {
   let displayContent = "";
   const isDark = settings.theme === "dark" || (settings.theme === "system" && typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   if (settings.midnightMode && isDark) {
-    const pillClass = `inline-block px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-rarityMidnight-${normalizedRarity} text-black mr-1 align-middle relative -top-[1px]`;
-    displayContent = `<span class="${pillClass}">${seasonText}</span>${cardNameDisplay}`;
+    const chip = seasonChipHtml(season);
+    if (chip) {
+      const dotClass = `inline-block w-3 h-3 rounded-full bg-rarityMidnight-${normalizedRarity} mr-1.5 align-middle`;
+      displayContent = `${chip}<span aria-hidden="true" class="${dotClass}"></span>${cardNameDisplay}`;
+    } else {
+      const pillClass = `inline-block px-1.5 py-0.5 rounded-full text-[10px] leading-none font-semibold bg-rarityMidnight-${normalizedRarity} text-black mr-1 align-middle relative -top-[1px]`;
+      displayContent = `<span class="${pillClass}">${seasonText}</span>${cardNameDisplay}`;
+    }
   } else {
-    displayContent = `${seasonText} ${cardNameDisplay}`;
+    const chip = seasonChipHtml(season);
+    displayContent = chip ? `${chip}${cardNameDisplay}` : `${seasonText} ${cardNameDisplay}`;
     rarityClass = `bg-rarity-${normalizedRarity} dark:bg-rarityDark-${normalizedRarity}`;
   }
 

@@ -45,6 +45,8 @@ import {
   getAllRangeWindow,
   pickRandomSeason,
   RANDOM_SEASON_WEIGHTS,
+  LATEST_SEASON,
+  SEASON_COLORS,
   buildRollingAverage,
   interpolateRollingAverageAt,
   findRollingAverageAt,
@@ -153,19 +155,44 @@ test("getSeasonReleaseTs and getAllRangeWindow span from season release to prese
   assert.equal(getAllRangeWindow(2, NaN), null);
 });
 
-test("pickRandomSeason weights Season 4 at 90% and Seasons 1-3 evenly", () => {
-  assert.ok(Math.abs(RANDOM_SEASON_WEIGHTS.reduce((a, w) => a + w.weight, 0) - 1) < 1e-9);
-  assert.equal(RANDOM_SEASON_WEIGHTS[0].season, 4);
-  assert.ok(Math.abs(RANDOM_SEASON_WEIGHTS[0].weight - 0.9) < 1e-12);
-  assert.deepEqual(RANDOM_SEASON_WEIGHTS.slice(1).map((w) => w.season), [1, 2, 3]);
+test("SEASON_COLORS derives from Nagi's --season-* hues, lightened for ≥10:1 black-ink contrast", () => {
+  assert.deepEqual(SEASON_COLORS, {
+    1: "#DEA5A5",
+    2: "#92B8D9",
+    3: "#C6B272",
+    4: "#6DC67A",
+    5: "#C4A9DD",
+  });
+  // Guard the adjustment: every fill must keep the chip's black numeral
+  // at ≥10:1 — Nagi's exact values reach only 5.2–9.0:1, and 7:1 still
+  // read muddy behind a small glyph on saturated fills.
+  const luminance = (hex) => {
+    const rgb = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  };
+  for (const hex of Object.values(SEASON_COLORS)) {
+    assert.ok((luminance(hex) + 0.05) / 0.05 >= 10, `${hex} vs black ink`);
+  }
+});
 
-  assert.equal(pickRandomSeason(0), 4);
-  assert.equal(pickRandomSeason(0.899999), 4);
-  assert.equal(pickRandomSeason(0.9), 1);
-  assert.equal(pickRandomSeason(0.9 + 1 / 30 - 1e-9), 1);
-  assert.equal(pickRandomSeason(0.9 + 1 / 30), 2);
-  assert.equal(pickRandomSeason(0.9 + 2 / 30 - 1e-9), 2);
-  assert.equal(pickRandomSeason(0.9 + 2 / 30), 3);
+test("pickRandomSeason weights the current season (5) at 90% and Seasons 1-4 evenly", () => {
+  assert.equal(LATEST_SEASON, 5);
+  assert.ok(Math.abs(RANDOM_SEASON_WEIGHTS.reduce((a, w) => a + w.weight, 0) - 1) < 1e-9);
+  assert.equal(RANDOM_SEASON_WEIGHTS[0].season, 5);
+  assert.ok(Math.abs(RANDOM_SEASON_WEIGHTS[0].weight - 0.9) < 1e-12);
+  assert.deepEqual(RANDOM_SEASON_WEIGHTS.slice(1).map((w) => w.season), [4, 1, 2, 3]);
+  assert.ok(RANDOM_SEASON_WEIGHTS.slice(1).every((w) => Math.abs(w.weight - 0.025) < 1e-12));
+
+  assert.equal(pickRandomSeason(0), 5);
+  assert.equal(pickRandomSeason(0.899999), 5);
+  assert.equal(pickRandomSeason(0.9), 4);
+  assert.equal(pickRandomSeason(0.91), 4);
+  assert.equal(pickRandomSeason(0.94), 1);
+  assert.equal(pickRandomSeason(0.96), 2);
+  assert.equal(pickRandomSeason(0.99), 3);
   assert.equal(pickRandomSeason(0.999999), 3);
   // Rolls at/after the total weight fall through to the last season.
   assert.equal(pickRandomSeason(1), 3);

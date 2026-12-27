@@ -20,6 +20,7 @@
     findSeriesPointAtTs,
     interpolateRollingAverageAt,
     roundAvg,
+    SEASON_COLORS,
   } from "./tradePlotUtils.js";
 
   export let title = "";
@@ -1435,8 +1436,19 @@
               <div class="space-y-0.5 text-[11px]">
                 {#each activeBucket.topCards as c}
                   <div class="flex items-baseline justify-between gap-2">
-                    <span class="min-w-0 truncate text-gray-700 dark:text-gray-200">
-                      {formatCardLabel(c)}
+                    <span class="flex items-center gap-1.5 min-w-0 text-gray-700 dark:text-gray-200">
+                      {#if SEASON_COLORS[c.season]}
+                        <span
+                          role="img"
+                          aria-label="Season {c.season}"
+                          title="Season {c.season}"
+                          class="season-chip"
+                          style="background-color: {SEASON_COLORS[c.season]}; margin-right: 0;"
+                        ><span aria-hidden="true">{c.season}</span></span>
+                        <span class="min-w-0 truncate">{c.name ? uncanonicalizeName(String(c.name)) : String(c.cardId ?? "")}</span>
+                      {:else}
+                        <span class="min-w-0 truncate">{formatCardLabel(c)}</span>
+                      {/if}
                     </span>
                     {#if activeBucket.count > 1}
                       <span class="text-[11px] font-medium text-gray-500 dark:text-gray-400 tabular-nums shrink-0">

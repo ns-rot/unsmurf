@@ -32,6 +32,19 @@ module.exports = {
     'bg-rarityMidnight-R',
     'bg-rarityMidnight-U',
     'bg-rarityMidnight-C',
+    // Season chip fills / switcher top rules. Values derive from Nagi's
+    // --season-* hues (lightened for black-ink contrast; see colors.season
+    // below), the same source as SEASON_COLORS in tradePlotUtils.js.
+    'bg-season-1',
+    'bg-season-2',
+    'bg-season-3',
+    'bg-season-4',
+    'bg-season-5',
+    'border-season-1',
+    'border-season-2',
+    'border-season-3',
+    'border-season-4',
+    'border-season-5',
     'text-center',
     'text-right',
     'font-sans',
@@ -71,6 +84,21 @@ module.exports = {
           R: '#3399FF',
           U: '#00E676',
           C: '#D1D5DB',
+        },
+        // Season accents, derived from Nagi's --season-1..5 hues (see
+        // safelist note). Lightened from Nagi's exact values so the chip's
+        // black numeral reaches ≥10:1 contrast on every fill (Nagi's own
+        // values give only 5.2–9.0:1, which still reads muddy behind a
+        // small glyph on saturated fills); hues are unchanged. Used ONLY
+        // for the season chip / switcher rule; rarity keeps the rarity*
+        // palettes above so the two encodings stay distinguishable by
+        // shape as well as colour.
+        season: {
+          1: '#DEA5A5',
+          2: '#92B8D9',
+          3: '#C6B272',
+          4: '#6DC67A',
+          5: '#C4A9DD',
         },
         hyphens: {
           none: 'none',

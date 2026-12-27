@@ -56,6 +56,25 @@ export const SEASON_RELEASES = [
   { season: 5, ts: Math.floor(Date.UTC(2026, 11, 12, 0, 0, 0) / 1000), label: "Season 5" },
 ];
 
+// Newest released season. Blank-season card lookups resolve to this even
+// before upstream catalogs (Nagi) have ingested the season: card ids are
+// season-stable, so the known id plus this season resolves correctly and
+// the trade API arbitrates whether the nation actually has such a card.
+export const LATEST_SEASON = SEASON_RELEASES.reduce((max, e) => Math.max(max, e.season), 0);
+
+// Season accent colours for inline-style consumers (plot tooltip chip),
+// derived from Nagi's --season-1..5 hues (nagi.rotenaple.com static CSS)
+// lightened so a black numeral reaches ≥10:1 contrast on every fill —
+// the same values as the `season` colours in tailwind.config.cjs, which
+// serve the table chips. Keep in sync.
+export const SEASON_COLORS = {
+  1: "#DEA5A5",
+  2: "#92B8D9",
+  3: "#C6B272",
+  4: "#6DC67A",
+  5: "#C4A9DD",
+};
+
 // Season 1 exception: cards became a regular feature on 21 Dec 2018.
 export const SEASON_ONE_REGULAR_MARKER = {
   season: 1,
@@ -103,14 +122,17 @@ export function getAllRangeWindow(cardSeason, nowTs) {
   return [start, nowTs];
 }
 
-// Random-card season draw: Season 4 carries 90% weight; Seasons 1–3 share
-// the remaining 10% evenly. Off-season cards are hard to come by, so an even
-// draw would mostly showcase cards viewers cannot obtain.
+// Random-card season draw: the current season (5) carries 90% weight;
+// Seasons 1–4 share the remaining 10% evenly. Off-season cards are hard to
+// come by, so an even draw would mostly showcase cards viewers cannot
+// obtain. fetchRandomCardData falls back through these seasons when Nagi
+// has not ingested the picked one yet, so this stays correct pre-dump.
 export const RANDOM_SEASON_WEIGHTS = [
-  { season: 4, weight: 0.9 },
-  { season: 1, weight: 0.1 / 3 },
-  { season: 2, weight: 0.1 / 3 },
-  { season: 3, weight: 0.1 / 3 },
+  { season: 5, weight: 0.9 },
+  { season: 4, weight: 0.1 / 4 },
+  { season: 1, weight: 0.1 / 4 },
+  { season: 2, weight: 0.1 / 4 },
+  { season: 3, weight: 0.1 / 4 },
 ];
 
 /**

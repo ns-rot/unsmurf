@@ -13,6 +13,52 @@
 @tailwind utilities;
 
 @layer components {
+  /* Season chip: small filled square carrying the season numeral, an
+     adaptation of Nagi's .tile__stripe-season::before swatch with the
+     digit inside instead of beside it — at card-column widths (min 6ch)
+     a separate swatch + "S<n>" label cost ~39px of the name budget, the
+     chip costs ~18px. Shape is the anti-confusion mechanism vs rarity:
+     rarity is a full-cell wash (standard), a round dot (midnight tables,
+     plot tooltip) — the square always means season, and its digit keeps
+     the encoding non-colour-only. Fill from bg-season-<n>
+     (tailwind.config) or an inline SEASON_COLORS hex.
+     No white border: Nagi needs its keyline because its swatch sits over
+     photographic flag imagery; here the chip sits on flat known cell
+     backgrounds where the fill already contrasts strongly (dark washes,
+     black midnight) or a 1px dark ring defines the edge (light washes,
+     white tooltip). A 2px border only ate interior the numeral needs.
+     Theme behaviour: fill and ink are theme-invariant (like Nagi's
+     --season-* in both its themes) so a season's colour is learn-once;
+     fills are Nagi hues lightened for ≥10:1 against the pure-black ink
+     (white ink would be ≤4.05:1 on the exact Nagi values, and even
+     7:1-on-black read muddy behind a small glyph on saturated fills).
+     Alignment is vertical-align: middle (centred on
+     baseline + x-height/2, so it tracks the parent font size from 11px
+     tooltips to 16px tables instead of a fixed pixel nudge). */
+  .season-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    /* Sized in em (relative to the chip's own font-size, itself relative
+       to the surrounding text) so the numeral stays legible at every
+       text scale without towering over the line: ~11px glyph in a ~13px
+       box at 13px table text, ~14px glyph in ~16px at 16px mobile text
+       (~1.4x cap height). A fixed 10px numeral inside a bordered 15px box
+       rendered as a ~1px-stroke smudge despite passing contrast ratios
+       on paper; the full 0.95em/1.5em scale overshot (~23px at 16px). */
+    width: 1.2em;
+    height: 1.2em;
+    border-radius: 3px;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.28);
+    margin-right: 5px;
+    font-size: 0.85em;
+    font-weight: 700;
+    line-height: 1;
+    color: #000;
+    vertical-align: middle;
+  }
+
   /* Date label between the range-stepper chevrons (NationAlert, CardView).
      The friendly formatTimeRange has four formats of very different
      lengths, so the stepper shows the fixed-length numeric variant
