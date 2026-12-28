@@ -370,7 +370,12 @@ export async function resolveCardSeason(cardId, season) {
 
 // Fetch Nagi's season list for a card. The API exposes all seasons and each
 // season's flag index; its embed thumbnail URL can be reconstructed from the
-// matching flag image (SVG flags are served directly).
+// matching flag image (SVG flags are served directly). Thumbnails are
+// Nagi-hosted ONLY: when no flag image is linked yet (e.g. a season Nagi
+// has catalogued but not flag-linked), the entry gets no thumbnail rather
+// than falling back to the NS-hosted card image in entry.ns_url — loading
+// those automatically would burn NationStates' per-client request budget
+// (and they are full card images, not thumbnails).
 export async function fetchCardSeasons(cardId) {
   const id = String(cardId ?? "").trim();
   if (!id) return null;
@@ -387,7 +392,7 @@ export async function fetchCardSeasons(cardId) {
           ? `https://nagi.rotenaple.com${flagImage}`
           : match
             ? `https://nagi.rotenaple.com/thumbs/${match[1]}.avif?v=1`
-            : entry.ns_url || "";
+            : "";
         return {
           season: String(entry.season),
           cardId: String(entry.cardid ?? id),
@@ -426,14 +431,26 @@ async function fetchRandomCardForSeason(season) {
       // of the season filter used for the draw, so the switcher stays complete.
       seasons: (Array.isArray(data.seasons) ? data.seasons : [])
         .filter((entry) => entry?.season != null)
-        .map((entry) => ({
-          season: String(entry.season),
-          cardId: entry.cardid != null ? String(entry.cardid) : "",
-          thumbUrl: entry.thumb_url
-            ? new URL(entry.thumb_url, "https://nagi.rotenaple.com").href
-            : "",
-          rarity: entry.rarity || "",
-        }))
+        .map((entry) => {
+          // Nagi-hosted thumbnails only (see fetchCardSeasons): a relative
+          // thumb_url resolves onto nagi.rotenaple.com; anything resolving
+          // elsewhere (e.g. an NS-hosted image) is dropped, never loaded.
+          let thumbUrl = "";
+          if (entry.thumb_url) {
+            try {
+              const resolved = new URL(entry.thumb_url, "https://nagi.rotenaple.com");
+              if (resolved.origin === "https://nagi.rotenaple.com") thumbUrl = resolved.href;
+            } catch {
+              thumbUrl = "";
+            }
+          }
+          return {
+            season: String(entry.season),
+            cardId: entry.cardid != null ? String(entry.cardid) : "",
+            thumbUrl,
+            rarity: entry.rarity || "",
+          };
+        })
         .sort((a, b) => Number(a.season) - Number(b.season)),
     };
   } catch {

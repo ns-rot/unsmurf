@@ -10,7 +10,7 @@ globalThis.localStorage = {
   removeItem: (k) => backing.delete(k),
 };
 globalThis.window = { matchMedia: () => ({ matches: false }) };
-const { resolveCardId, resolveCardSeason, fetchRandomCardData } = await import("../src/dataUtils.js");
+const { resolveCardId, resolveCardSeason, fetchCardSeasons, fetchRandomCardData } = await import("../src/dataUtils.js");
 
 // Nagi payloads are memoized per name/id for the process, so every case
 // below uses a distinct nation/id and installs its own fetch handler.
@@ -81,6 +81,29 @@ test("resolveCardSeason honors requested, blank, and catalogued seasons", async 
 
   handler = () => jsonResponse(404, { error: "No such card" });
   assert.equal(await resolveCardSeason("9898989", "5"), null);
+});
+
+test("fetchCardSeasons only returns Nagi-hosted thumbs, never NS assets", async () => {
+  handler = () => jsonResponse(200, {
+    name: "Thumbtestia",
+    flags: [{ image: "/flags/abc123.png" }, { image: "/flags/xyz789.svg" }],
+    seasons: [
+      { season: 4, cardid: 555000111, flag: 0, category: "rare" },
+      { season: 3, cardid: 555000111, flag: 1, category: "rare" },
+      // Flag not linked yet (index out of range): must NOT fall back to the
+      // NS-hosted full card image — loading it would burn NationStates'
+      // per-client request budget on every switcher render.
+      { season: 5, cardid: 555000111, flag: 9, category: "epic", ns_url: "https://www.nationstates.net/images/cards/s5/uploads/thumbtestia__1.png" },
+    ],
+  });
+  const result = await fetchCardSeasons("555000111");
+  assert.equal(result.name, "Thumbtestia");
+  assert.deepEqual(result.seasons.map((s) => [s.season, s.thumbUrl]), [
+    ["3", "https://nagi.rotenaple.com/flags/xyz789.svg"],
+    ["4", "https://nagi.rotenaple.com/thumbs/abc123.avif?v=1"],
+    ["5", ""],
+  ]);
+  assert.ok(!JSON.stringify(result).includes("nationstates.net"), JSON.stringify(result));
 });
 
 test("fetchRandomCardData falls back to Season 4 when the picked season 404s (pre-dump)", async () => {
