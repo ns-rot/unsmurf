@@ -764,10 +764,23 @@
                     src={option.thumbUrl}
                     alt=""
                     loading="lazy"
+                    data-fallback-src={option.thumbFallbackUrl || undefined}
                     class="absolute inset-0 h-full w-full rounded-t-[4px] object-cover transition-opacity duration-300"
                     style="opacity: 0"
                     on:load={(e) => (e.currentTarget.style.opacity = "1")}
-                    on:error={(e) => (e.currentTarget.style.display = "none")}
+                    on:error={(e) => {
+                      const img = e.currentTarget;
+                      // Missing avif thumb (e.g. .gif flags were never
+                      // thumbnailed): retry once with the flag file itself
+                      // (still Nagi-hosted), then give up and show the
+                      // placeholder box.
+                      if (img.dataset.fallbackSrc && !img.dataset.fallbackTried) {
+                        img.dataset.fallbackTried = "1";
+                        img.src = img.dataset.fallbackSrc;
+                      } else {
+                        img.style.display = "none";
+                      }
+                    }}
                   />
                 {/if}
                 {#if RARITY_PIP_COLORS[option.rarity]}

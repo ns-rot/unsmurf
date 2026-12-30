@@ -364,12 +364,15 @@ export async function resolveCardSeason(cardId, season) {
 
 // Fetch Nagi's season list for a card. The API exposes all seasons and each
 // season's flag index; its embed thumbnail URL can be reconstructed from the
-// matching flag image (SVG flags are served directly). Thumbnails are
-// Nagi-hosted ONLY: when no flag image is linked yet (e.g. a season Nagi
-// has catalogued but not flag-linked), the entry gets no thumbnail rather
-// than falling back to the NS-hosted card image in entry.ns_url — loading
-// those automatically would burn NationStates' per-client request budget
-// (and they are full card images, not thumbnails).
+// matching flag image (SVG flags and already-thumbnail paths served
+// directly; raster /flags/ images via Nagi's avif thumbs, with the flag
+// file itself as the on-error fallback for flags Nagi never thumbnailed —
+// .gif flags 404 there). Thumbnails are Nagi-hosted ONLY: when no flag
+// image is linked yet (e.g. a season Nagi has catalogued but not
+// flag-linked), the entry gets no thumbnail rather than falling back to
+// the NS-hosted card image in entry.ns_url — loading those automatically
+// would burn NationStates' per-client request budget (and they are full
+// card images, not thumbnails).
 export async function fetchCardSeasons(cardId) {
   const id = String(cardId ?? "").trim();
   if (!id) return null;
@@ -381,16 +384,24 @@ export async function fetchCardSeasons(cardId) {
       .filter((entry) => entry?.season != null)
       .map((entry) => {
         const flagImage = flags[Number(entry.flag)]?.image || "";
-        const match = flagImage.match(/^\/flags\/([^/]+?)(?:\.[^/.]+)?$/);
-        const thumbUrl = flagImage.endsWith(".svg")
-          ? `https://nagi.rotenaple.com${flagImage}`
-          : match
-            ? `https://nagi.rotenaple.com/thumbs/${match[1]}.avif?v=1`
-            : "";
+        let thumbUrl = "";
+        let thumbFallbackUrl = "";
+        if (flagImage.endsWith(".svg") || flagImage.startsWith("/thumbs/")) {
+          // SVG flags served directly; S5 entries may already point at a
+          // generated thumbnail (e.g. /thumbs/s5c-<hash>.png) — use as-is.
+          thumbUrl = `https://nagi.rotenaple.com${flagImage}`;
+        } else {
+          const match = flagImage.match(/\/([^/]+?)(?:\.[^/.]+)?$/);
+          if (match) {
+            thumbUrl = `https://nagi.rotenaple.com/thumbs/${match[1]}.avif?v=1`;
+            thumbFallbackUrl = `https://nagi.rotenaple.com${flagImage}`;
+          }
+        }
         return {
           season: String(entry.season),
           cardId: String(entry.cardid ?? id),
           thumbUrl,
+          thumbFallbackUrl,
           rarity: entry.category || "",
         };
       })

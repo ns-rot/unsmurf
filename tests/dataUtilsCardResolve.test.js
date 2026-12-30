@@ -105,12 +105,24 @@ test("fetchCardSeasons only returns Nagi-hosted thumbs, never NS assets", async 
   });
   const result = await fetchCardSeasons("555000111");
   assert.equal(result.name, "Thumbtestia");
-  assert.deepEqual(result.seasons.map((s) => [s.season, s.thumbUrl]), [
-    ["3", "https://nagi.rotenaple.com/flags/xyz789.svg"],
-    ["4", "https://nagi.rotenaple.com/thumbs/abc123.avif?v=1"],
-    ["5", ""],
+  assert.deepEqual(result.seasons.map((s) => [s.season, s.thumbUrl, s.thumbFallbackUrl]), [
+    ["3", "https://nagi.rotenaple.com/flags/xyz789.svg", ""],
+    ["4", "https://nagi.rotenaple.com/thumbs/abc123.avif?v=1", "https://nagi.rotenaple.com/flags/abc123.png"],
+    ["5", "", ""],
   ]);
   assert.ok(!JSON.stringify(result).includes("nationstates.net"), JSON.stringify(result));
+
+  // S5 entries whose flag already points at a generated thumbnail
+  // (/thumbs/s5c-<hash>.png) are used as-is, not rebuilt as /flags/ avifs.
+  handler = () => jsonResponse(200, {
+    name: "Thumbtestia",
+    flags: [{ image: "/thumbs/s5c-zzz999.png" }],
+    seasons: [{ season: 5, cardid: 555000222, flag: 0, category: "epic" }],
+  });
+  const s5 = await fetchCardSeasons("555000222");
+  assert.deepEqual(s5.seasons.map((s) => [s.season, s.thumbUrl, s.thumbFallbackUrl]), [
+    ["5", "https://nagi.rotenaple.com/thumbs/s5c-zzz999.png", ""],
+  ]);
 });
 
 test("fetchRandomCardData falls back to Season 4 when the picked season 404s (pre-dump)", async () => {
