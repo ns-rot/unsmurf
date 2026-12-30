@@ -155,16 +155,6 @@
         if (metadata) {
           seasonChoicesCardId = id;
           seasonChoices = metadata.seasons;
-          if (seasonValue && !seasonChoices.some((o) => String(o.season) === String(seasonValue))) {
-            // Season absent from Nagi's catalog (not yet ingested, e.g.
-            // Season 5 pre-dump): offer it anyway — the cardid is
-            // season-stable and Maki carries its trades. Marked synthetic
-            // so the card-face embed stays suppressed for it (below).
-            seasonChoices = [
-              ...seasonChoices,
-              { season: String(seasonValue), cardId: String(id), thumbUrl: "", rarity: "", synthetic: true },
-            ].sort((a, b) => Number(a.season) - Number(b.season));
-          }
           if (!activeName && metadata.name) activeName = canonicalizeName(metadata.name);
         }
       }
@@ -326,12 +316,13 @@
   $: isDarkTheme =
     $settingsStore.theme === "dark" ||
     ($settingsStore.theme === "system" && systemDark);
-  // Nagi has no face for seasons it has not catalogued: it 404s for
-  // nations it doesn't know and silently serves the newest catalogued
-  // season otherwise, so only embed seasons present (non-synthetically)
-  // in its catalog. The face appears once seasonChoices load.
+  // Only embed seasons present in Nagi's catalog: it 404s for nations it
+  // doesn't know and silently serves the newest catalogued season for an
+  // uncatalogued one, so an unvalidated requested season must not reach
+  // the embed. Validation (dataUtils) guarantees activeSeason is
+  // catalogued; the face appears once seasonChoices load to confirm it.
   $: activeSeasonKnownToNagi = seasonChoices.some(
-    (o) => String(o.season) === String(activeSeason) && !o.synthetic
+    (o) => String(o.season) === String(activeSeason)
   );
   $: cardEmbedUrl =
     cardNationName && activeSeason && activeSeasonKnownToNagi

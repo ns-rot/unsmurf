@@ -40,19 +40,19 @@ function payload124(baseId, seasons = [4, 3, 2, 1]) {
   };
 }
 
-test("resolveCardId honors a requested season Nagi has not catalogued (Season 5 pre-dump)", async () => {
+test("resolveCardId redirects an unavailable requested season to the newest valid season", async () => {
   handler = () => jsonResponse(200, payload124(924100));
-  // Cardid is season-stable in reality; with per-entry ids the newest
-  // entry's id (924104) is the resolved one.
-  assert.deepEqual(await resolveCardId("Alpha Five", "5"), { id: "924104", season: "5" });
+  // Requested S5 is not in this catalog (S1-4): redirect to the newest
+  // valid entry (S4, id 924104 with per-entry test ids).
+  assert.deepEqual(await resolveCardId("Alpha Five", "5"), { id: "924104", season: "4" });
   // Only the base payload is fetched — no doomed /season/5 round trip.
   assert.deepEqual(requestedUrls, ["https://nagi.rotenaple.com/api/card/alpha_five"]);
   requestedUrls.length = 0;
 });
 
-test("resolveCardId honors a requested season the nation skipped instead of substituting another", async () => {
+test("resolveCardId redirects a skipped requested season to the newest valid season", async () => {
   handler = () => jsonResponse(200, payload124(3028100, [4, 3, 2]));
-  assert.deepEqual(await resolveCardId("Beta Skipped", "1"), { id: "3028104", season: "1" });
+  assert.deepEqual(await resolveCardId("Beta Skipped", "1"), { id: "3028104", season: "4" });
 });
 
 test("resolveCardId returns the matching entry for a catalogued season", async () => {
@@ -60,24 +60,31 @@ test("resolveCardId returns the matching entry for a catalogued season", async (
   assert.deepEqual(await resolveCardId("Gamma Match", "3"), { id: "777103", season: "3" });
 });
 
-test("resolveCardId with blank season resolves to the latest released season", async () => {
+test("resolveCardId/resolveCardSeason return Season 5 when it is catalogued", async () => {
+  handler = () => jsonResponse(200, payload124(606100, [5, 4, 3, 2, 1]));
+  assert.deepEqual(await resolveCardId("Eta Five", "5"), { id: "606105", season: "5" });
+  assert.deepEqual(await resolveCardSeason("606105", "5"), { id: "606105", season: "5" });
+  assert.deepEqual(await resolveCardSeason("606105", ""), { id: "606105", season: "5" });
+});
+
+test("resolveCardId with blank season resolves to the newest valid season", async () => {
   handler = () => jsonResponse(200, payload124(555100));
-  assert.deepEqual(await resolveCardId("Delta Blank"), { id: "555104", season: "5" });
+  assert.deepEqual(await resolveCardId("Delta Blank"), { id: "555104", season: "4" });
 });
 
 test("resolveCardId tolerates shuffled payload order and 404s to null", async () => {
   handler = () => jsonResponse(200, payload124(888100, [2, 4, 1, 3]));
-  assert.deepEqual(await resolveCardId("Epsilon Shuffled", "5"), { id: "888104", season: "5" });
+  assert.deepEqual(await resolveCardId("Epsilon Shuffled", "5"), { id: "888104", season: "4" });
 
   handler = () => jsonResponse(404, { error: "No such card" });
   assert.equal(await resolveCardId("Zeta Missing", "5"), null);
 });
 
-test("resolveCardSeason honors requested, blank, and catalogued seasons", async () => {
+test("resolveCardSeason validates requested and blank seasons against the catalog", async () => {
   handler = () => jsonResponse(200, payload124(424200));
-  assert.deepEqual(await resolveCardSeason("4242000", "5"), { id: "424204", season: "5" });
+  assert.deepEqual(await resolveCardSeason("4242000", "5"), { id: "424204", season: "4" });
   assert.deepEqual(await resolveCardSeason("4242000", "2"), { id: "424202", season: "2" });
-  assert.deepEqual(await resolveCardSeason("4242000", ""), { id: "424204", season: "5" });
+  assert.deepEqual(await resolveCardSeason("4242000", ""), { id: "424204", season: "4" });
 
   handler = () => jsonResponse(404, { error: "No such card" });
   assert.equal(await resolveCardSeason("9898989", "5"), null);

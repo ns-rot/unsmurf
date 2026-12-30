@@ -286,27 +286,21 @@ function memoNagi(key, loader) {
   return promise;
 }
 
-// Pick the concrete { cardid, season } for a card from a Nagi season list.
-//
-// A card keeps the same cardid in every season (verified on NS deck pages
-// and in Maki/Nagi payloads), so when the requested season is absent from
-// Nagi's catalog — a season Nagi has not ingested yet (its seasonal dump
-// lags the release), or one the nation skipped — the known cardid still
-// resolves the requested season and Maki, which ingests trades
-// independently, arbitrates existence (no such card → empty result). The
-// requested season is never silently replaced with a different season's
-// trades. A blank request resolves to the newest released season.
+// Pick the concrete { cardid, season } for a card from a Nagi season list,
+// validating the requested season against the catalog: an available
+// requested season wins; anything else (blank, invalid, or a season this
+// nation has no card in) redirects to the newest catalogued season. Card
+// ids are season-stable, but the matched entry's own cardid is used when
+// present. (Pre-dump this honored uncatalogued seasons via the stable id +
+// Maki; with Season 5 ingested, Nagi's catalog is authoritative again.)
 function resolveSeasonEntry(entries, requested) {
   const sorted = [...entries].sort((a, b) => Number(b.season) - Number(a.season));
   const newest = sorted[0];
   const s = Number(String(requested ?? "").trim());
-  if (Number.isInteger(s) && s >= 1) {
-    const match = sorted.find((entry) => Number(entry.season) === s);
-    return { cardid: (match || newest).cardid, season: s };
-  }
-  const latest = Math.max(Number(newest.season) || 0, LATEST_SEASON);
-  const match = sorted.find((entry) => Number(entry.season) === latest);
-  return { cardid: (match || newest).cardid, season: latest };
+  const match =
+    Number.isInteger(s) && s >= 1 ? sorted.find((entry) => Number(entry.season) === s) : null;
+  const entry = match || newest;
+  return { cardid: entry.cardid, season: Number(entry.season) };
 }
 
 function seasonEntriesOf(data) {
@@ -318,7 +312,7 @@ function seasonEntriesOf(data) {
 // Resolve a card (nation name + optional season) to its numeric card id and the
 // concrete season via the Nagi card API (CORS-friendly JSON). Only the base
 // payload is fetched: it lists every catalogued season, and resolveSeasonEntry
-// handles requested seasons Nagi has not ingested yet.
+// validates the requested season against it (unavailable → newest valid).
 // Returns { id, season } or null when the nation has no catalogued card (404).
 // Network/parse failures throw so callers can show an error state instead
 // of conflating them with "no such card".
@@ -354,9 +348,9 @@ function fetchCardIdMetadata(id) {
 }
 
 // Resolve an ID-only card URL to a concrete season. Nagi's card-ID endpoint
-// returns every catalogued season; resolveSeasonEntry prefers the requested
-// season and honors it (via the season-stable cardid) even when Nagi has
-// not ingested it yet, instead of substituting the newest catalogued season.
+// returns every catalogued season; resolveSeasonEntry validates the requested
+// season against that list, redirecting unavailable seasons to the newest
+// valid one.
 export async function resolveCardSeason(cardId, season) {
   const id = String(cardId ?? "").trim();
   if (!id) return null;
