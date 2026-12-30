@@ -35,6 +35,7 @@
     buildRollingAverage,
     getAllRangeWindow,
     getSeasonReleaseTs,
+    SEASON_COLORS,
   } from "./tradePlotUtils.js";
 
   // Requested card identity (owned by the parent + URL). When it changes we load it.
@@ -725,7 +726,11 @@
         </div>
       {/if}
       {#if seasonChoices.length > 1}
-        <div class="mt-2 grid grid-cols-4 gap-1.5" aria-label="Available card seasons">
+        <!-- Season tabs, modelled on Nagi's .season-tab: one equal-width
+             row for however many seasons exist, flag preview fully
+             uncovered, season label as a coloured strip below the thumb
+             (black text on the adjusted season fills is ≥10:1). -->
+        <div class="mt-2 flex gap-1.5" aria-label="Available card seasons">
           {#each seasonChoices as option (option.season)}
             <button
               type="button"
@@ -734,20 +739,22 @@
               aria-pressed={String(option.season) === String(activeSeason)}
               aria-label={`Season ${option.season}`}
               title={`Season ${option.season}${option.rarity ? ` · ${option.rarity}` : ""}`}
-              class="relative aspect-[3/2] w-full overflow-hidden rounded-md border-2 bg-gray-200 dark:bg-gray-700 transition-opacity disabled:opacity-60 {String(option.season) === String(activeSeason) ? 'border-blue-500 ring-1 ring-blue-500' : 'border-transparent opacity-70 hover:opacity-100'}"
+              class="flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border-2 transition-opacity disabled:opacity-60 {String(option.season) === String(activeSeason) ? 'border-blue-500 ring-1 ring-blue-500' : 'border-transparent opacity-70 hover:opacity-100'}"
             >
-              {#if option.thumbUrl}
-                <img
-                  src={option.thumbUrl}
-                  alt=""
-                  loading="lazy"
-                  class="h-full w-full object-cover transition-opacity duration-300"
-                  style="opacity: 0"
-                  on:load={(e) => (e.currentTarget.style.opacity = "1")}
-                  on:error={(e) => (e.currentTarget.style.display = "none")}
-                />
-              {/if}
-              <span class="absolute inset-x-0 bottom-0 bg-black/70 py-0.5 text-center text-[10px] font-bold text-white border-t-[3px] border-season-{option.season}">S{option.season}</span>
+              <span class="relative block aspect-[3/2] w-full bg-gray-200 dark:bg-gray-700">
+                {#if option.thumbUrl}
+                  <img
+                    src={option.thumbUrl}
+                    alt=""
+                    loading="lazy"
+                    class="absolute inset-0 h-full w-full object-cover transition-opacity duration-300"
+                    style="opacity: 0"
+                    on:load={(e) => (e.currentTarget.style.opacity = "1")}
+                    on:error={(e) => (e.currentTarget.style.display = "none")}
+                  />
+                {/if}
+              </span>
+              <span class={`block w-full py-0.5 text-center text-[10px] leading-none font-bold ${SEASON_COLORS[option.season] ? 'bg-season-' + option.season + ' text-black' : 'bg-gray-200 dark:bg-gray-700'}`}>S{option.season}</span>
             </button>
           {/each}
         </div>
