@@ -1609,10 +1609,6 @@ body:is(.dark *){
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.grid-cols-4{
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
 .flex-row{
   flex-direction: row;
 }
@@ -1936,10 +1932,6 @@ body:is(.dark *){
   border-top-width: 1px;
 }
 
-.border-t-\[3px\]{
-  border-top-width: 3px;
-}
-
 .border-dashed{
   border-style: dashed;
 }
@@ -2095,10 +2087,6 @@ body:is(.dark *){
 
 .bg-black\/60{
   background-color: rgb(0 0 0 / 0.6);
-}
-
-.bg-black\/70{
-  background-color: rgb(0 0 0 / 0.7);
 }
 
 .bg-blue-50{
