@@ -38,6 +38,18 @@
     SEASON_COLORS,
   } from "./tradePlotUtils.js";
 
+  // Rarity pip colours for the season-tab previews, mirroring Nagi's
+  // .season-tab__rarity (values = rarityMidnight palette in
+  // tailwind.config.cjs). Keyed by Nagi's rarity word for the season.
+  const RARITY_PIP_COLORS = {
+    legendary: "#FACC15",
+    epic: "#FF8C1A",
+    "ultra-rare": "#B366FF",
+    rare: "#3399FF",
+    uncommon: "#00E676",
+    common: "#D1D5DB",
+  };
+
   // Requested card identity (owned by the parent + URL). When it changes we load it.
   export let cardId = "";
   export let season = "";
@@ -149,6 +161,11 @@
       }
       activeCardId = id;
       activeSeason = seasonValue;
+      // Keep the season text field showing the validated season: blank,
+      // invalid, and skipped requests redirect to the newest valid season
+      // during resolution, and the field must match what is displayed
+      // (the reactive prop sync misses this self-redirect via onSearch).
+      inputSeason = String(seasonValue || "");
       if (id && seasonChoicesCardId !== id) {
         seasonChoices = [];
         const metadata = await fetchCardSeasons(id);
@@ -739,22 +756,29 @@
               aria-pressed={String(option.season) === String(activeSeason)}
               aria-label={`Season ${option.season}`}
               title={`Season ${option.season}${option.rarity ? ` · ${option.rarity}` : ""}`}
-              class="flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border-2 transition-opacity disabled:opacity-60 {String(option.season) === String(activeSeason) ? 'border-blue-500 ring-1 ring-blue-500' : 'border-transparent opacity-70 hover:opacity-100'}"
+              class="flex min-w-0 flex-1 flex-col rounded-md border-2 transition-opacity disabled:opacity-60 {String(option.season) === String(activeSeason) ? 'border-blue-500 ring-1 ring-blue-500' : 'border-transparent opacity-70 hover:opacity-100'}"
             >
-              <span class="relative block aspect-[3/2] w-full bg-gray-200 dark:bg-gray-700">
+              <span class="relative block aspect-[3/2] w-full rounded-t-[4px] bg-gray-200 dark:bg-gray-700">
                 {#if option.thumbUrl}
                   <img
                     src={option.thumbUrl}
                     alt=""
                     loading="lazy"
-                    class="absolute inset-0 h-full w-full object-cover transition-opacity duration-300"
+                    class="absolute inset-0 h-full w-full rounded-t-[4px] object-cover transition-opacity duration-300"
                     style="opacity: 0"
                     on:load={(e) => (e.currentTarget.style.opacity = "1")}
                     on:error={(e) => (e.currentTarget.style.display = "none")}
                   />
                 {/if}
+                {#if RARITY_PIP_COLORS[option.rarity]}
+                  <span
+                    aria-hidden="true"
+                    class="absolute -bottom-1 -right-1 block h-2.5 w-2.5 rounded-[3px] border-[1.5px] border-black/55 shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
+                    style="background-color: {RARITY_PIP_COLORS[option.rarity]}"
+                  ></span>
+                {/if}
               </span>
-              <span class={`block w-full py-0.5 text-center text-[10px] leading-none font-bold ${SEASON_COLORS[option.season] ? 'bg-season-' + option.season + ' text-black' : 'bg-gray-200 dark:bg-gray-700'}`}>S{option.season}</span>
+              <span class={`block w-full rounded-b-[4px] py-0.5 text-center text-[10px] leading-none font-bold ${SEASON_COLORS[option.season] ? 'bg-season-' + option.season + ' text-black' : 'bg-gray-200 dark:bg-gray-700'}`}>S{option.season}</span>
             </button>
           {/each}
         </div>
