@@ -8,6 +8,9 @@ on:
 jobs:
   aggregate:
     runs-on: ubuntu-latest
+    env:
+      UNSMURF_SET_A: ${{ secrets.UNSMURF_SET_A }}
+      UNSMURF_SET_B: ${{ secrets.UNSMURF_SET_B }}
 
     steps:
       # Step 1: Check out repository

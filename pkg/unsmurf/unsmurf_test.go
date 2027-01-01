@@ -417,3 +417,156 @@ func TestGeneratePuppetDataMultiRegexSheetAttribution(t *testing.T) {
 		t.Fatalf("TSV = %q, want %q", tsv, want)
 	}
 }
+
+func TestGeneratePuppetDataSets(t *testing.T) {
+	dir := t.TempDir()
+	paths := PathsFor(filepath.Join(dir, ".data"))
+	if err := os.MkdirAll(filepath.Dir(paths.AllNations), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	compressed, err := compressBrotli([]byte("placeholder\n"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.AllNations, compressed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.WANations, []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("UNSMURF_SET_A", "AreaB\nAreaC")
+	t.Setenv("UNSMURF_SET_B", "AreaC")
+
+	regionsXML := `<REGIONS>
+<REGION><NAME>AreaA</NAME><NATIONS>item_one:item_two:item_three:item_seven:item_nine:item_fourteen:item_fifteen:owner_five</NATIONS></REGION>
+<REGION><NAME>AreaB</NAME><NATIONS>item_four:item_five:item_six:item_eight:item_ten:item_eleven</NATIONS><EMBASSIES><EMBASSY>AreaC</EMBASSY><EMBASSY>AreaD</EMBASSY></EMBASSIES></REGION>
+<REGION><NAME>AreaC</NAME><NATIONS>item_twelve</NATIONS><EMBASSIES><EMBASSY>AreaB</EMBASSY></EMBASSIES></REGION>
+<REGION><NAME>AreaD</NAME><NATIONS>item_thirteen</NATIONS><EMBASSIES><EMBASSY>AreaB</EMBASSY></EMBASSIES></REGION>
+</REGIONS>`
+
+	rows := strings.Join([]string{
+		"item_one\towner_one",
+		"item_two\towner_one",
+		"item_three\towner_one",
+		"item_four\towner_one",
+		"item_fourteen\towner_one",
+		"item_fifteen\towner_one",
+		"item_five\towner_two",
+		"item_six\towner_two",
+		"item_seven\towner_two",
+		"item_eight\towner_three",
+		"item_nine\towner_three",
+		"item_ten\towner_four",
+		"item_eleven\towner_five",
+		"item_twelve\towner_six",
+		"item_thirteen\towner_one",
+	}, "\n")
+
+	config := Config{
+		Logger: testLogger(),
+		Paths:  paths,
+		Regions: RegionConfig{
+			Source: BytesSource([]byte(regionsXML)),
+		},
+		Sheets: SheetConfig{
+			Direct: []DirectSheet{{
+				Name:         "Direct",
+				Source:       BytesSource([]byte(rows)),
+				PuppetColumn: 0,
+				MasterColumn: 1,
+			}},
+		},
+	}
+
+	if _, err := config.GeneratePuppetData(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	tsv, err := os.ReadFile(paths.PuppetData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(tsv)
+
+	if strings.Contains(body, "item_four\towner_one") || strings.Contains(body, "item_thirteen\towner_one") {
+		t.Fatalf("unexpected record:\n%s", body)
+	}
+	for _, value := range []string{
+		"item_one", "item_two", "item_three",
+		"item_five", "item_six", "item_seven",
+		"item_eight", "item_nine", "item_ten", "item_eleven",
+		"item_twelve", "item_fourteen", "item_fifteen",
+	} {
+		if !strings.Contains(body, value) {
+			t.Errorf("missing %q:\n%s", value, body)
+		}
+	}
+}
+
+func TestGeneratePuppetDataLinks(t *testing.T) {
+	dir := t.TempDir()
+	paths := PathsFor(filepath.Join(dir, ".data"))
+	if err := os.MkdirAll(filepath.Dir(paths.AllNations), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	compressed, err := compressBrotli([]byte("placeholder\n"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.AllNations, compressed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.WANations, []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("UNSMURF_SET_A", "AreaB\nAreaC\nAreaD\nNoSuch")
+	t.Setenv("UNSMURF_SET_B", "")
+
+	regionsXML := `<REGIONS>
+<REGION><NAME>AreaA</NAME><NATIONS>node_a:node_b:node_d:node_e</NATIONS></REGION>
+<REGION><NAME>AreaB</NAME><NATIONS>node_f</NATIONS><EMBASSIES><EMBASSY>AreaC</EMBASSY></EMBASSIES></REGION>
+<REGION><NAME>AreaC</NAME><NATIONS></NATIONS><EMBASSIES><EMBASSY>AreaB</EMBASSY></EMBASSIES></REGION>
+<REGION><NAME>AreaD</NAME><NATIONS>node_c</NATIONS><EMBASSIES></EMBASSIES></REGION>
+</REGIONS>`
+
+	rows := strings.Join([]string{
+		"node_a\towner_one",
+		"node_b\towner_one",
+		"node_c\towner_one",
+		"node_d\towner_two",
+		"node_e\towner_two",
+		"node_f\towner_two",
+	}, "\n")
+
+	config := Config{
+		Logger: testLogger(),
+		Paths:  paths,
+		Regions: RegionConfig{
+			Source: BytesSource([]byte(regionsXML)),
+		},
+		Sheets: SheetConfig{
+			Direct: []DirectSheet{{
+				Name:         "Direct",
+				Source:       BytesSource([]byte(rows)),
+				PuppetColumn: 0,
+				MasterColumn: 1,
+			}},
+		},
+	}
+	if _, err := config.GeneratePuppetData(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	tsv, err := os.ReadFile(paths.PuppetData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(tsv)
+	if !strings.Contains(body, "node_c") {
+		t.Fatalf("unlinked entry affected output:\n%s", body)
+	}
+	if strings.Contains(body, "node_f") {
+		t.Fatalf("linked entry missing from output:\n%s", body)
+	}
+}

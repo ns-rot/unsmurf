@@ -105,6 +105,17 @@ const (
 	DefaultSeedWANationsURL  = "https://raw.githubusercontent.com/ns-rot/unsmurf/data/static/currentWANations.txt"
 )
 
+// RegionConfig controls the region snapshot read by the puppet generator.
+// URL is only used when Source is nil. An empty URL and nil Source disable the
+// region filter.
+type RegionConfig struct {
+	URL    string
+	Source Source
+}
+
+// DefaultRegionsURL is the public region dump fetched on each generator run.
+const DefaultRegionsURL = "https://www.nationstates.net/pages/regions.xml.gz"
+
 // NationStatesConfig controls the two NationStates API requests and optional
 // initial archive seeding.
 //
@@ -180,6 +191,7 @@ func (p Paths) WANationsJSON() string {
 type Config struct {
 	Sheets       SheetConfig
 	NationStates NationStatesConfig
+	Regions      RegionConfig
 	Paths        Paths
 	HTTP         *HTTPClient
 	Logger       *slog.Logger
@@ -247,6 +259,9 @@ func DefaultConfig() Config {
 				},
 			},
 			ContinueOnSheetError: true,
+		},
+		Regions: RegionConfig{
+			URL: DefaultRegionsURL,
 		},
 		NationStates: NationStatesConfig{
 			NationsURL:             "https://www.nationstates.net/cgi-bin/api.cgi?q=nations",

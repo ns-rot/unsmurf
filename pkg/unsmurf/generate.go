@@ -551,6 +551,11 @@ func (c *Config) GeneratePuppetData(ctx context.Context) (*GenerateReport, error
 	}
 	logger.Info("applied redirects", "count", redirectCount)
 
+	records, err = c.applyRegionFilter(ctx, records, identifications, logger)
+	if err != nil {
+		return nil, err
+	}
+
 	// STEP 7.5: conflicts after redirects.
 	logger.Info("=== STEP 7.5: analyzing post-redirect identifications ===")
 	var conflicts []*conflictEntry
