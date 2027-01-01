@@ -755,13 +755,14 @@
           <div class="flex w-full" data-vrow={rowIndex} style="height: {rowHeights[rowIndex]}px">
             {#each row as puppet, col (puppet)}
               {@const i = rowIndex * numColumns + col}
+              {@const canonicalPuppet = canonicalizeName(puppet)}
               <div
                 id="puppet-{i}"
                 class="w-1/2 sm:w-1/3 md:w-1/4 lg:w-1/5 xl:w-1/6 pb-2 text-left transition-colors whitespace-normal break-words overflow-hidden flex items-start pr-2"
                 style="min-height: {ROW_HEIGHT}px;"
               >
                 <span class="block w-full leading-tight flex items-start gap-1.5 min-w-0">
-                  {#if !isNationCurrent(canonicalizeName(puppet))}
+                  {#if !isNationCurrent(canonicalPuppet)}
                     <span
                       class="font-sans select-none text-red-600 dark:text-red-400 flex-shrink-0"
                       >&#xe000;</span
@@ -783,14 +784,11 @@
                     {/if}
                   {/if}
                   <a
-                    href={getNationLink(
-                      puppet.replace(/cte/i, "").trim(),
-                      "puppetPopup",
-                    )}
+                    href={getNationLink(canonicalPuppet, "puppetPopup")}
                     target="_blank"
                     rel="noopener noreferrer"
                     data-nation="true"
-                    data-nation-name={puppet.replace(/cte/i, "").trim()}
+                    data-nation-name={canonicalPuppet}
                     class="text-gray-900 hover:text-gray-600 dark:text-gray-100 dark:hover:text-gray-400 no-underline hover:underline min-w-0 break-words"
                     style="overflow-wrap: anywhere; word-break: break-word;"
                   >
